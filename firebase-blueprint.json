@@ -113,6 +113,123 @@
         }
       },
       "required": ["id", "userId", "title", "destination"]
+    },
+    "SharedItinerary": {
+      "title": "SharedItinerary",
+      "description": "Temporary shareable read-only snapshot of a travel itinerary with expiration and revocation controls (zero PII)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unguessable unique share link identifier",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tripId": {
+          "type": "string",
+          "description": "Reference ID of the source trip",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerDisplayName": {
+          "type": "string",
+          "description": "Public display name of the trip creator",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional friendly label for the shared link",
+          "maxLength": 120
+        },
+        "includeBudget": {
+          "type": "boolean",
+          "description": "Whether budget and expense summary is visible in the shared view"
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether the temporary link has been manually revoked by the owner"
+        },
+        "expiresInHours": {
+          "type": "number",
+          "description": "Configured validity duration in hours"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp",
+          "maxLength": 50
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Expiration timestamp after which the link is invalid",
+          "maxLength": 50
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp",
+          "maxLength": 50
+        },
+        "tripSnapshot": {
+          "type": "object",
+          "description": "Sanitized read-only snapshot of the trip itinerary without companion emails or PII"
+        }
+      },
+      "required": ["id", "tripId", "ownerId", "ownerDisplayName", "includeBudget", "revoked", "expiresInHours", "createdAt", "expiresAt", "updatedAt", "tripSnapshot"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Razorpay and Free Plan transaction record linked to a user and trip",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "tripId": { "type": "string", "maxLength": 128 },
+        "tripTitle": { "type": "string", "maxLength": 200 },
+        "destination": { "type": "string", "maxLength": 150 },
+        "routeId": { "type": "string", "maxLength": 128 },
+        "routeTitle": { "type": "string", "maxLength": 200 },
+        "planId": { "type": "string", "enum": ["free", "standard", "premium"] },
+        "planName": { "type": "string", "maxLength": 80 },
+        "priceInr": { "type": "number" },
+        "amountPaise": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "razorpayOrderId": { "type": "string", "maxLength": 128 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "successful", "failed", "refunded"] },
+        "accessStatus": { "type": "string", "enum": ["locked", "unlocked", "revoked"] },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "tripId", "tripTitle", "destination", "routeId", "routeTitle", "planId", "planName", "priceInr", "amountPaise", "currency", "razorpayOrderId", "razorpayPaymentId", "status", "accessStatus", "createdAt", "updatedAt"]
+    },
+    "TripEntitlement": {
+      "title": "TripEntitlement",
+      "description": "Server-verified trip plan unlock entitlement for a specific user and trip",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "tripId": { "type": "string", "maxLength": 128 },
+        "unlockedPlan": { "type": "string", "enum": ["free", "standard", "premium"] },
+        "selectedRouteId": { "type": "string", "maxLength": 128 },
+        "selectedRouteTitle": { "type": "string", "maxLength": 200 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "accessStatus": { "type": "string", "enum": ["locked", "unlocked", "revoked"] },
+        "unlockedAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "userId", "tripId", "unlockedPlan", "selectedRouteId", "selectedRouteTitle", "paymentId", "accessStatus", "unlockedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -123,6 +240,18 @@
     "/trips/{tripId}": {
       "schema": "Trip",
       "description": "Collection of saved trips manageable by owner or shared members"
+    },
+    "/sharedItineraries/{shareId}": {
+      "schema": "SharedItinerary",
+      "description": "Temporary read-only itinerary share links with server-enforced expiration and revocation"
+    },
+    "/payments/{paymentId}": {
+      "schema": "PaymentRecord",
+      "description": "User payment history records (paid verification enforced strictly on backend; client writes restricted to ₹0 free selections)"
+    },
+    "/tripEntitlements/{entitlementId}": {
+      "schema": "TripEntitlement",
+      "description": "Server-verified trip plan unlock status readable only by owner or verified admin"
     }
   }
 }

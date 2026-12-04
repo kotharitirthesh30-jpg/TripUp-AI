@@ -231,7 +231,7 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
     const abortController = new AbortController();
     const timeoutId = setTimeout(() => {
       abortController.abort();
-    }, 4200);
+    }, 50000);
 
     try {
       let genData;

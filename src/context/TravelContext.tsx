@@ -11,6 +11,7 @@ import {
   cleanMapsLocation,
 } from '../lib/trip-logic';
 import { auth, loginWithGoogle, logoutUser, onAuthStateChanged, User } from '../lib/firebase';
+import { ensureThreeRouteOptions } from '../lib/payment-plans';
 
 interface TravelContextType {
   trips: Trip[];
@@ -327,6 +328,12 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // and sanitize any legacy placeholder addresses like 'Midway Highway Stop'
       return loaded.map(trip => ({
         ...trip,
+        routeOptions: ensureThreeRouteOptions(
+          trip.routeOptions,
+          trip.origin,
+          trip.destination,
+          trip.itinerary?.length || 3
+        ),
         itinerary: (trip.itinerary || []).map(day => ({
           ...day,
           activities: (day.activities || []).map(act => ({
@@ -355,7 +362,15 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ],
       }));
     } catch {
-      return INITIAL_TRIPS;
+      return INITIAL_TRIPS.map(trip => ({
+        ...trip,
+        routeOptions: ensureThreeRouteOptions(
+          trip.routeOptions,
+          trip.origin,
+          trip.destination,
+          trip.itinerary?.length || 3
+        ),
+      }));
     }
   });
 
@@ -559,6 +574,12 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const newId = `trip-${Date.now()}`;
     const newTrip: Trip = {
       ...tripData,
+      routeOptions: ensureThreeRouteOptions(
+        tripData.routeOptions,
+        tripData.origin,
+        tripData.destination,
+        tripData.itinerary?.length || 3
+      ),
       id: newId,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),

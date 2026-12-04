@@ -11,12 +11,18 @@ import { AboutPage } from './components/pages/AboutPage';
 import { HelpPage } from './components/pages/HelpPage';
 import { LegalPage } from './components/pages/LegalPage';
 import { SettingsPage } from './components/pages/SettingsPage';
+import { SharedItineraryView } from './components/itinerary/SharedItineraryView';
+import { parseShareIdFromUrl } from './lib/trip-logic';
+import { SharedItineraryRecord } from './types/travel';
 
 function AppContent() {
-  const { trips } = useTravel();
+  const { trips, createTrip, userProfile } = useTravel();
 
   const [currentView, setCurrentView] = useState<string>('home');
   const [selectedTripId, setSelectedTripId] = useState<string | null>(trips[0]?.id || null);
+  const [activeShareId, setActiveShareId] = useState<string | null>(() =>
+    parseShareIdFromUrl(window.location.pathname, window.location.search)
+  );
 
   // Prefilled parameters for NewTripWizard
   const [wizardPrefill, setWizardPrefill] = useState<{
@@ -31,14 +37,67 @@ function AppContent() {
     travelers: 2,
   });
 
-  // Check URL query parameters (e.g. ?view=explore or ?autostart=1)
+  // Check URL query parameters (e.g. ?view=explore, ?share=shr_..., or browser navigation)
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const viewParam = params.get('view');
-    if (viewParam) {
-      setCurrentView(viewParam);
-    }
+    const syncFromUrl = () => {
+      const shareId = parseShareIdFromUrl(window.location.pathname, window.location.search);
+      if (shareId) {
+        setActiveShareId(shareId);
+        return;
+      }
+      setActiveShareId(null);
+      const params = new URLSearchParams(window.location.search);
+      const viewParam = params.get('view');
+      if (viewParam) {
+        setCurrentView(viewParam);
+      }
+    };
+
+    syncFromUrl();
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
   }, []);
+
+  const handleOpenSharePreview = (shareId: string) => {
+    const nextUrl = `${window.location.pathname.startsWith('/shared/') ? '/' : window.location.pathname}?share=${encodeURIComponent(shareId)}`;
+    window.history.pushState({}, '', nextUrl);
+    setActiveShareId(shareId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleExitSharedView = () => {
+    window.history.pushState({}, '', '/');
+    setActiveShareId(null);
+    setCurrentView('dashboard');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCloneSharedTrip = (snapshot: SharedItineraryRecord['tripSnapshot']): string => {
+    const created = createTrip({
+      userId: userProfile.id,
+      title: `${snapshot.title} (Shared Copy)`,
+      origin: snapshot.origin,
+      destination: snapshot.destination,
+      startDate: snapshot.startDate,
+      endDate: snapshot.endDate,
+      travelers: snapshot.travelers,
+      budgetAmount: snapshot.budgetAmount || 0,
+      currency: snapshot.currency,
+      travelStyle: snapshot.travelStyle || 'balanced',
+      interests: ['culture'],
+      transportPreferences: ['private_car', 'walking'],
+      accommodationPreferences: 'boutique hotel',
+      dietaryPreference: snapshot.dietaryPreference || 'veg_nonveg',
+      customPrompt: snapshot.customPrompt,
+      status: 'upcoming',
+      coverImageUrl: snapshot.coverImageUrl,
+      routeOptions: snapshot.routeOptions,
+      itinerary: snapshot.itinerary,
+      expenses: snapshot.expenses || [],
+      members: [],
+    });
+    return created.id;
+  };
 
   const handleStartPlanningWith = (data: {
     destination: string;
@@ -67,12 +126,20 @@ function AppContent() {
     <div className="min-h-screen bg-[#0c120f] text-[#f4efe6] flex flex-col justify-between selection:bg-[#2e5d4b] selection:text-white">
       {/* Top Navigation */}
       <Navbar
-        currentView={currentView}
+        currentView={activeShareId ? 'shared' : currentView}
         onNavigate={view => {
+          if (activeShareId) {
+            window.history.pushState({}, '', '/');
+            setActiveShareId(null);
+          }
           setCurrentView(view);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenNewTrip={() => {
+          if (activeShareId) {
+            window.history.pushState({}, '', '/');
+            setActiveShareId(null);
+          }
           setCurrentView('new-trip');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
@@ -80,6 +147,14 @@ function AppContent() {
 
       {/* Main App Content Viewport */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        {activeShareId ? (
+          <SharedItineraryView
+            shareId={activeShareId}
+            onExitShared={handleExitSharedView}
+            onSaveCopyToMyTrips={handleCloneSharedTrip}
+          />
+        ) : (
+          <>
         {currentView === 'home' && (
           <HomePage
             onStartPlanningWith={handleStartPlanningWith}
@@ -108,6 +183,7 @@ function AppContent() {
           <ItineraryEditor
             tripId={selectedTripId || trips[0]?.id || ''}
             onBack={() => setCurrentView('dashboard')}
+            onOpenSharePreview={handleOpenSharePreview}
           />
         )}
 
@@ -135,6 +211,8 @@ function AppContent() {
         {currentView === 'legal' && <LegalPage />}
 
         {currentView === 'settings' && <SettingsPage />}
+          </>
+        )}
       </main>
 
       {/* Footer */}

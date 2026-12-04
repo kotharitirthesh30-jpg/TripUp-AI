@@ -280,3 +280,44 @@ export interface CopilotResponse {
   proposedChanges: CopilotProposedChange[];
   updatedItinerary?: ItineraryDay[];
 }
+
+// Temporary Shareable Itinerary Schemas & Types
+export const SharedTripSnapshotSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  origin: z.string().min(1).max(150),
+  destination: z.string().min(1).max(150),
+  startDate: z.string().min(1).max(30),
+  endDate: z.string().min(1).max(30),
+  travelers: z.number().int().min(1).max(100),
+  budgetAmount: z.number().nonnegative().default(0),
+  currency: z.string().min(1).max(10),
+  travelStyle: z.enum(['relaxed', 'balanced', 'packed']).default('balanced'),
+  coverImageUrl: z.string().optional(),
+  routeOptions: z.array(RouteOptionSchema).optional(),
+  itinerary: z.array(ItineraryDaySchema).max(60),
+  expenses: z.array(ExpenseSchema).default([]),
+  dietaryPreference: DietaryPreferenceSchema.optional(),
+  customPrompt: z.string().optional(),
+});
+
+export type SharedTripSnapshot = z.infer<typeof SharedTripSnapshotSchema>;
+
+export const SharedItineraryRecordSchema = z.object({
+  id: z.string().min(12).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  tripId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  ownerId: z.string().min(1).max(128),
+  ownerDisplayName: z.string().min(1).max(120),
+  label: z.string().max(120).default(''),
+  includeBudget: z.boolean().default(true),
+  revoked: z.boolean().default(false),
+  expiresInHours: z.number().min(1).max(720),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+  expiresAtMs: z.number(),
+  updatedAt: z.string(),
+  tripSnapshot: SharedTripSnapshotSchema,
+});
+
+export type SharedItineraryRecord = z.infer<typeof SharedItineraryRecordSchema>;
+

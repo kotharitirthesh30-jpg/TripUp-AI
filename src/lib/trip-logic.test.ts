@@ -17,6 +17,14 @@ import {
   cleanMapsLocation,
   buildGoogleMapsDirectionsUrl,
   calculateRouteLegs,
+  generateShareId,
+  sanitizeTripForShare,
+  createTemporaryShareRecord,
+  computeExtendedShareExpiration,
+  isShareLinkActive,
+  formatRemainingShareTime,
+  buildShareableUrl,
+  parseShareIdFromUrl,
 } from './trip-logic';
 import { Expense, Activity, Trip, TripVersionSnapshot } from '../types/travel';
 
@@ -904,6 +912,182 @@ test('trip member owner migration resolves to TIRTHESH KOTHARI and kotharitirthe
   assert.equal(migrated[0].role, 'owner');
   assert.equal(migrated[1].name, 'Jordan Chen');
 });
+
+test('generateShareId generates URL-safe unguessable token >= 12 characters', () => {
+  const id1 = generateShareId();
+  const id2 = generateShareId();
+  assert.ok(id1.startsWith('shr_'));
+  assert.ok(id1.length >= 20);
+  assert.match(id1, /^[a-zA-Z0-9_-]+$/);
+  assert.notEqual(id1, id2);
+});
+
+test('sanitizeTripForShare strips member PII and respects includeBudget privacy flag', () => {
+  const sampleTrip: Trip = {
+    id: 'trip-kyoto-share',
+    userId: 'secret-user-uid',
+    title: 'Kyoto Zen Escape',
+    origin: 'San Francisco, CA',
+    destination: 'Kyoto, Japan',
+    startDate: '2026-11-12',
+    endDate: '2026-11-14',
+    travelers: 2,
+    budgetAmount: 3000,
+    currency: 'USD',
+    travelStyle: 'balanced',
+    interests: ['culture', 'food'],
+    transportPreferences: ['walking'],
+    accommodationPreferences: 'Ryokan',
+    dietaryPreference: 'veg_nonveg',
+    status: 'upcoming',
+    createdAt: '2026-11-01T00:00:00Z',
+    updatedAt: '2026-11-01T00:00:00Z',
+    itinerary: [
+      {
+        id: 'day-1',
+        dayNumber: 1,
+        date: '2026-11-12',
+        summary: 'Gion walk',
+        activities: [
+          {
+            id: 'act-1',
+            title: 'Kiyomizu-dera',
+            description: 'Historic wooden temple',
+            address: 'Higashiyama Ward',
+            startTime: '09:00',
+            endTime: '11:00',
+            durationMinutes: 120,
+            estimatedCost: 45,
+            currency: 'USD',
+            category: 'culture',
+            sortOrder: 0,
+            verificationStatus: 'verified',
+          },
+        ],
+      },
+    ],
+    expenses: [
+      {
+        id: 'exp-1',
+        tripId: 'trip-kyoto-share',
+        category: 'accommodation',
+        description: 'Ryokan Stay',
+        estimatedAmount: 500,
+        actualAmount: 520,
+        currency: 'USD',
+        expenseDate: '2026-11-12',
+      },
+    ],
+    members: [
+      {
+        id: 'mem-1',
+        tripId: 'trip-kyoto-share',
+        name: 'TIRTHESH KOTHARI',
+        email: 'kotharitirthesh30@gmail.com',
+        role: 'owner',
+        joinedAt: '2026-11-01T00:00:00Z',
+      },
+    ],
+  };
+
+  const privateBudgetSnap = sanitizeTripForShare(sampleTrip, false);
+  assert.equal((privateBudgetSnap as Record<string, unknown>).members, undefined, 'Must strip companion emails/PII');
+  assert.equal((privateBudgetSnap as Record<string, unknown>).userId, undefined, 'Must strip internal userId');
+  assert.equal(privateBudgetSnap.budgetAmount, 0, 'Must hide budgetAmount when includeBudget is false');
+  assert.equal(privateBudgetSnap.expenses.length, 0, 'Must omit expenses when includeBudget is false');
+  assert.equal(privateBudgetSnap.itinerary[0].activities[0].estimatedCost, 0);
+  assert.equal(privateBudgetSnap.itinerary[0].activities[0].address, 'Higashiyama Ward, Kyoto, Japan');
+
+  const withBudgetSnap = sanitizeTripForShare(sampleTrip, true);
+  assert.equal(withBudgetSnap.budgetAmount, 3000);
+  assert.equal(withBudgetSnap.expenses.length, 1);
+  assert.equal(withBudgetSnap.itinerary[0].activities[0].estimatedCost, 45);
+});
+
+test('createTemporaryShareRecord, isShareLinkActive, and formatRemainingShareTime enforce expiration and revocation', () => {
+  const baseTime = Date.UTC(2026, 10, 18, 12, 0, 0);
+  const minimalTrip: Trip = {
+    id: 'trip-1',
+    userId: 'u1',
+    title: 'Weekend Kyoto',
+    origin: 'Osaka',
+    destination: 'Kyoto, Japan',
+    startDate: '2026-11-20',
+    endDate: '2026-11-21',
+    travelers: 2,
+    budgetAmount: 500,
+    currency: 'USD',
+    travelStyle: 'balanced',
+    interests: ['culture'],
+    transportPreferences: ['train'],
+    accommodationPreferences: 'hotel',
+    dietaryPreference: 'veg_nonveg',
+    status: 'upcoming',
+    createdAt: '2026-11-18T12:00:00Z',
+    updatedAt: '2026-11-18T12:00:00Z',
+    itinerary: [],
+    expenses: [],
+    members: [],
+  };
+
+  const record = createTemporaryShareRecord(minimalTrip, {
+    ownerId: 'u1',
+    ownerDisplayName: 'TIRTHESH KOTHARI',
+    expiresInHours: 24,
+    includeBudget: true,
+    label: 'For Family Review',
+    nowMs: baseTime,
+  });
+
+  assert.equal(record.expiresInHours, 24);
+  assert.equal(record.revoked, false);
+  assert.equal(isShareLinkActive(record, baseTime + 3600_000), true);
+  assert.equal(formatRemainingShareTime(record.expiresAtMs, baseTime + 3600_000), '23h remaining');
+  assert.equal(isShareLinkActive(record, baseTime + 25 * 3600_000), false);
+  assert.equal(formatRemainingShareTime(record.expiresAtMs, baseTime + 25 * 3600_000), 'Expired');
+  assert.equal(isShareLinkActive({ ...record, revoked: true }, baseTime + 1000), false);
+
+  // Clamps max expiry to 720h (30 days)
+  const clamped = createTemporaryShareRecord(minimalTrip, {
+    ownerId: 'u1',
+    ownerDisplayName: 'TIRTHESH KOTHARI',
+    expiresInHours: 99999,
+    includeBudget: false,
+    nowMs: baseTime,
+  });
+  assert.equal(clamped.expiresInHours, 720);
+});
+
+test('buildShareableUrl and parseShareIdFromUrl round-trip share IDs safely', () => {
+  const url = buildShareableUrl('https://tripup.example.com/', 'shr_AbCdEf1234567890');
+  assert.equal(url, 'https://tripup.example.com/?share=shr_AbCdEf1234567890');
+  assert.equal(parseShareIdFromUrl('/', '?share=shr_AbCdEf1234567890'), 'shr_AbCdEf1234567890');
+  assert.equal(parseShareIdFromUrl('/shared/shr_AbCdEf1234567890', ''), 'shr_AbCdEf1234567890');
+  assert.equal(parseShareIdFromUrl('/', '?share=bad$id'), null);
+  assert.equal(parseShareIdFromUrl('/', ''), null);
+});
+
+test('computeExtendedShareExpiration adds hours to existing expiry and caps at 720h', () => {
+  const nowMs = Date.UTC(2026, 10, 18, 12, 0, 0);
+  // 7-day link extended by +24h becomes 8 days (192h), NOT shortened to 24h
+  const sevenDaysMs = nowMs + 168 * 3600_000;
+  const extended = computeExtendedShareExpiration(sevenDaysMs, 24, nowMs);
+  assert.equal(extended.expiresInHours, 192);
+  assert.equal(extended.expiresAtMs, nowMs + 192 * 3600_000);
+
+  // 30-day link extended by +24h caps at 720h
+  const thirtyDaysMs = nowMs + 720 * 3600_000;
+  const capped = computeExtendedShareExpiration(thirtyDaysMs, 24, nowMs);
+  assert.equal(capped.expiresInHours, 720);
+  assert.equal(capped.expiresAtMs, thirtyDaysMs);
+
+  // Already-expired link extended by +24h restarts from nowMs
+  const expiredMs = nowMs - 5 * 3600_000;
+  const revived = computeExtendedShareExpiration(expiredMs, 24, nowMs);
+  assert.equal(revived.expiresInHours, 24);
+  assert.equal(revived.expiresAtMs, nowMs + 24 * 3600_000);
+});
+
 
 
 

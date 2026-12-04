@@ -11,6 +11,16 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email == "kotharitirthesh30@gmail.com" &&
+             request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -28,42 +38,157 @@ service cloud.firestore {
     }
 
     function isValidUser(data) {
-      return data.id is string && data.id == request.auth.uid &&
+      return data.keys().hasAll(['id', 'name', 'email']) &&
+             data.keys().hasOnly(['id', 'name', 'email', 'photoURL', 'preferredCurrency', 'timezone', 'createdAt', 'updatedAt']) &&
+             data.id is string && data.id == request.auth.uid &&
              data.email is string && data.email.size() > 0 && data.email.size() <= 150 &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 120;
     }
 
     function isValidTrip(data) {
-      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+      return data.keys().hasAll(['id', 'userId', 'title', 'destination']) &&
+             data.id is string && data.id.size() > 0 && data.id.size() <= 128 && isValidId(data.id) &&
              data.userId is string && data.userId == request.auth.uid &&
              data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
              data.destination is string && data.destination.size() > 0 && data.destination.size() <= 150;
+    }
+
+    function isValidTripSnapshot(snap) {
+      return snap is map &&
+             snap.keys().hasAll(['id', 'title', 'origin', 'destination', 'startDate', 'endDate', 'travelers', 'currency', 'itinerary']) &&
+             snap.keys().hasOnly(['id', 'title', 'origin', 'destination', 'startDate', 'endDate', 'travelers', 'budgetAmount', 'currency', 'travelStyle', 'coverImageUrl', 'routeOptions', 'itinerary', 'expenses', 'dietaryPreference', 'customPrompt']) &&
+             snap.id is string && snap.id.size() > 0 && snap.id.size() <= 128 &&
+             snap.title is string && snap.title.size() > 0 && snap.title.size() <= 200 &&
+             snap.origin is string && snap.origin.size() > 0 && snap.origin.size() <= 150 &&
+             snap.destination is string && snap.destination.size() > 0 && snap.destination.size() <= 150 &&
+             snap.startDate is string && snap.startDate.size() > 0 && snap.startDate.size() <= 30 &&
+             snap.endDate is string && snap.endDate.size() > 0 && snap.endDate.size() <= 30 &&
+             snap.travelers is number && snap.travelers >= 1 && snap.travelers <= 100 &&
+             snap.currency is string && snap.currency.size() > 0 && snap.currency.size() <= 10 &&
+             snap.itinerary is list && snap.itinerary.size() <= 60;
+    }
+
+    function isValidSharedItinerary(data) {
+      return data.keys().hasAll(['id', 'tripId', 'ownerId', 'ownerDisplayName', 'label', 'includeBudget', 'revoked', 'expiresInHours', 'createdAt', 'expiresAt', 'updatedAt', 'tripSnapshot']) &&
+             data.keys().hasOnly(['id', 'tripId', 'ownerId', 'ownerDisplayName', 'label', 'includeBudget', 'revoked', 'expiresInHours', 'createdAt', 'expiresAt', 'updatedAt', 'tripSnapshot']) &&
+             data.id is string && data.id.size() >= 12 && data.id.size() <= 128 && isValidId(data.id) &&
+             data.tripId is string && data.tripId.size() > 0 && data.tripId.size() <= 128 && isValidId(data.tripId) &&
+             data.ownerId is string && data.ownerId == request.auth.uid &&
+             data.ownerDisplayName is string && data.ownerDisplayName.size() > 0 && data.ownerDisplayName.size() <= 120 &&
+             data.label is string && data.label.size() <= 120 &&
+             data.includeBudget is bool &&
+             data.revoked is bool &&
+             data.expiresInHours is number && data.expiresInHours >= 1 && data.expiresInHours <= 720 &&
+             data.createdAt is timestamp &&
+             data.expiresAt is timestamp &&
+             data.updatedAt is timestamp &&
+             isValidTripSnapshot(data.tripSnapshot);
+    }
+
+    // Paid plans (₹99 / ₹199) can NEVER be written from client SDK; only ₹0 Free Plan selection mirror is allowed.
+    function isValidFreePaymentMirror(data, paymentId) {
+      return data.keys().hasAll(['id', 'userId', 'tripId', 'tripTitle', 'destination', 'routeId', 'routeTitle', 'planId', 'planName', 'priceInr', 'amountPaise', 'currency', 'razorpayOrderId', 'razorpayPaymentId', 'status', 'accessStatus', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'userId', 'tripId', 'tripTitle', 'destination', 'routeId', 'routeTitle', 'planId', 'planName', 'priceInr', 'amountPaise', 'currency', 'razorpayOrderId', 'razorpayPaymentId', 'status', 'accessStatus', 'createdAt', 'updatedAt']) &&
+             data.id is string && data.id == paymentId && isValidId(data.id) &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.tripId is string && isValidId(data.tripId) &&
+             data.tripTitle is string && data.tripTitle.size() > 0 && data.tripTitle.size() <= 200 &&
+             data.destination is string && data.destination.size() > 0 && data.destination.size() <= 150 &&
+             data.routeId is string && data.routeId.size() > 0 && data.routeId.size() <= 128 &&
+             data.routeTitle is string && data.routeTitle.size() > 0 && data.routeTitle.size() <= 200 &&
+             data.planId == 'free' &&
+             data.planName is string && data.planName.size() > 0 && data.planName.size() <= 80 &&
+             data.priceInr == 0 &&
+             data.amountPaise == 0 &&
+             data.currency == 'INR' &&
+             data.razorpayOrderId is string && data.razorpayOrderId.size() > 0 && data.razorpayOrderId.size() <= 128 &&
+             data.razorpayPaymentId == 'FREE_PLAN' &&
+             data.status == 'successful' &&
+             data.accessStatus == 'unlocked' &&
+             data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 50 &&
+             data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 50;
     }
 
     // User profile documents - private to each traveler
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false; // Users cannot list all profiles
-      allow create: if isOwner(userId) && isValidId(userId) && isValidUser(incoming());
-      allow update: if isOwner(userId) && isValidId(userId) && isValidUser(incoming()) &&
+      allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidUser(incoming());
+      allow update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidUser(incoming()) &&
                        incoming().id == existing().id;
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
     }
 
     // Trips collection
     match /trips/{tripId} {
       allow get: if isSignedIn() && isValidId(tripId) &&
-                    (resource.data.userId == request.auth.uid);
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(tripId) &&
+                    (existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(tripId) &&
                        incoming().userId == request.auth.uid &&
+                       incoming().id == tripId &&
                        isValidTrip(incoming());
-      allow update: if isSignedIn() && isValidId(tripId) &&
+      allow update: if isVerifiedUser() && isValidId(tripId) &&
                        existing().userId == request.auth.uid &&
                        incoming().userId == existing().userId &&
+                       incoming().id == existing().id &&
                        isValidTrip(incoming());
-      allow delete: if isSignedIn() && isValidId(tripId) &&
+      allow delete: if isVerifiedUser() && isValidId(tripId) &&
                        existing().userId == request.auth.uid;
+    }
+
+    // Temporary Shareable Itinerary Links (Zero PII)
+    match /sharedItineraries/{shareId} {
+      allow get: if isValidId(shareId) && shareId.size() >= 12 && (
+                    (existing().revoked == false && existing().expiresAt > request.time) ||
+                    (isSignedIn() && existing().ownerId == request.auth.uid)
+                  );
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(shareId) && shareId.size() >= 12 &&
+                       incoming().id == shareId &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().revoked == false &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       incoming().expiresAt > request.time &&
+                       incoming().expiresAt <= request.time + duration.value(31, 'd') &&
+                       isValidSharedItinerary(incoming());
+      allow update: if isVerifiedUser() && isValidId(shareId) && shareId.size() >= 12 &&
+                       existing().ownerId == request.auth.uid &&
+                       isValidSharedItinerary(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tripId == existing().tripId &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().expiresAt <= request.time + duration.value(31, 'd') &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt', 'expiresInHours', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt'])
+                       );
+      allow delete: if isVerifiedUser() && isValidId(shareId) &&
+                       existing().ownerId == request.auth.uid;
+    }
+
+    // Payment records: strictly readable by owner or verified admin; client writes restricted to ₹0 Free Plan mirror
+    match /payments/{paymentId} {
+      allow get: if isSignedIn() && isValidId(paymentId) &&
+                    (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                     (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(paymentId) &&
+                       isValidFreePaymentMirror(incoming(), paymentId);
+      allow update, delete: if false;
+    }
+
+    // Server-verified trip entitlements: client writes completely prohibited
+    match /tripEntitlements/{entitlementId} {
+      allow get: if isSignedIn() && isValidId(entitlementId) &&
+                    (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                     (existing().userId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
     }
   }
 }

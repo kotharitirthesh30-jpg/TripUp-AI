@@ -13,6 +13,27 @@ import { GroundingPanel } from '../grounding/GroundingPanel';
 import { TravelCopilotDrawer } from './TravelCopilotDrawer';
 import { TripVersionComparisonModal } from './TripVersionComparisonModal';
 import { InteractiveRouteMap } from './InteractiveRouteMap';
+import { TemporarySharePanel } from './TemporarySharePanel';
+import {
+  PAYMENT_PLANS,
+  PaymentPlanId,
+  UnlockedTripContentResponse,
+  ensureThreeRouteOptions,
+  extractTripPlanContext,
+  isPlanUnlockedForTier,
+  resolvePlanForRouteOption,
+} from '../../lib/payment-plans';
+import {
+  createRazorpayOrderApi,
+  fetchProtectedTripContentApi,
+  fetchTripEntitlementApi,
+  openRazorpayCheckoutModal,
+  recordPaymentFailureApi,
+  selectFreePlanApi,
+  verifyRazorpayPaymentApi,
+} from '../../lib/razorpay-client';
+import { PaymentModalState, PaymentStatusModal } from '../payments/PaymentStatusModal';
+import { PlanUnlockedPanel } from '../payments/PlanUnlockedPanel';
 import {
   Calendar,
   Clock,
@@ -39,17 +60,22 @@ import {
   Globe,
   Car,
   Compass,
+  X,
+  Lock,
+  Loader2,
 } from 'lucide-react';
 
 interface ItineraryEditorProps {
   tripId: string;
   onBack: () => void;
+  onOpenSharePreview?: (shareId: string) => void;
 }
 
-export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack }) => {
+export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack, onOpenSharePreview }) => {
   const {
     trips,
     userProfile,
+    authUser,
     updateTrip,
     deleteTrip,
     duplicateTrip,
@@ -70,6 +96,7 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
   const [selectedDayIndex, setSelectedDayIndex] = useState(0);
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
   const [isVersionModalOpen, setIsVersionModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   // Edit Activity State
   const [editingActivity, setEditingActivity] = useState<Activity | null>(null);
@@ -100,6 +127,13 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
   const [inviteRole, setInviteRole] = useState<'editor' | 'viewer'>('editor');
   const [inviteSuccessMsg, setInviteSuccessMsg] = useState('');
 
+  // Server-verified Payment & Plan Unlock State (never trusted from localStorage or URL params)
+  const [unlockedPlan, setUnlockedPlan] = useState<PaymentPlanId>('free');
+  const [unlockedContent, setUnlockedContent] = useState<UnlockedTripContentResponse | null>(null);
+  const [isPlanLoading, setIsPlanLoading] = useState<boolean>(false);
+  const [checkoutBusyPlan, setCheckoutBusyPlan] = useState<PaymentPlanId | null>(null);
+  const [paymentModal, setPaymentModal] = useState<PaymentModalState | null>(null);
+
   // Load weather
   useEffect(() => {
     if (!trip) return;
@@ -114,6 +148,256 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
         setIsWeatherLoading(false);
       });
   }, [trip?.destination]);
+
+  // Verify trip plan entitlement & fetch server-gated plan content on mount / reload
+  useEffect(() => {
+    if (!trip) return;
+    let cancelled = false;
+    const syncEntitlement = async () => {
+      setIsPlanLoading(true);
+      try {
+        const ent = await fetchTripEntitlementApi(trip.id);
+        const serverTier: PaymentPlanId =
+          ent.accessStatus === 'unlocked' ? ent.unlockedPlan : 'free';
+        const content = await fetchProtectedTripContentApi(
+          trip.id,
+          serverTier,
+          extractTripPlanContext(trip)
+        );
+        if (!cancelled) {
+          setUnlockedPlan(content.unlockedPlan);
+          setUnlockedContent(content);
+        }
+      } catch {
+        if (!cancelled) {
+          setUnlockedPlan('free');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsPlanLoading(false);
+        }
+      }
+    };
+    syncEntitlement();
+    return () => {
+      cancelled = true;
+    };
+  }, [trip?.id, authUser?.uid]);
+
+  const scrollToUnlockedPlan = () => {
+    setTimeout(() => {
+      document.getElementById('unlocked-trip-plan-section')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 80);
+  };
+
+  const handleSelectRoutePlan = async (
+    opt: NonNullable<Trip['routeOptions']>[number],
+    index: number
+  ) => {
+    if (!trip || checkoutBusyPlan) return;
+    const plan = resolvePlanForRouteOption(opt, index);
+    const tripContext = extractTripPlanContext(trip);
+
+    // OPTION 1: FREE PLAN (₹0) — immediate access, no payment gateway
+    if (!plan.requiresPayment) {
+      setCheckoutBusyPlan('free');
+      try {
+        const res = await selectFreePlanApi({
+          tripId: trip.id,
+          tripTitle: trip.title,
+          destination: trip.destination,
+          routeId: opt.id,
+          routeTitle: opt.title,
+          tripContext,
+        });
+        selectRouteOption(trip.id, opt.id);
+        setUnlockedPlan(res.content.unlockedPlan);
+        setUnlockedContent(res.content);
+        scrollToUnlockedPlan();
+      } catch (err: any) {
+        setPaymentModal({
+          type: 'failure',
+          planId: 'free',
+          planName: plan.name,
+          amountInr: 0,
+          tripName: trip.title,
+          routeTitle: opt.title,
+          errorMessage: err?.message || 'Unable to activate Free Plan right now.',
+        });
+      } finally {
+        setCheckoutBusyPlan(null);
+      }
+      return;
+    }
+
+    // PAID OPTIONS: Standard (₹99) or Premium (₹199)
+    const paidPlanId = plan.id as 'standard' | 'premium';
+
+    // If server already verified this tier or higher, switch immediately without charging again
+    if (isPlanUnlockedForTier(unlockedPlan, paidPlanId)) {
+      selectRouteOption(trip.id, opt.id);
+      try {
+        const refreshed = await fetchProtectedTripContentApi(trip.id, paidPlanId, tripContext);
+        setUnlockedPlan(refreshed.unlockedPlan);
+        setUnlockedContent(refreshed);
+      } catch {
+        // Keep current verified content
+      }
+      scrollToUnlockedPlan();
+      return;
+    }
+
+    setCheckoutBusyPlan(paidPlanId);
+    let createdOrderId: string | undefined;
+
+    try {
+      const orderResp = await createRazorpayOrderApi({
+        tripId: trip.id,
+        tripTitle: trip.title,
+        destination: trip.destination,
+        routeId: opt.id,
+        routeTitle: opt.title,
+        planId: paidPlanId,
+        tripContext,
+      });
+
+      if (orderResp.alreadyUnlocked && orderResp.content) {
+        selectRouteOption(trip.id, opt.id);
+        setUnlockedPlan(orderResp.content.unlockedPlan);
+        setUnlockedContent(orderResp.content);
+        setCheckoutBusyPlan(null);
+        scrollToUnlockedPlan();
+        return;
+      }
+
+      if (!orderResp.order) {
+        throw new Error('Server did not return a valid Razorpay order.');
+      }
+
+      createdOrderId = orderResp.order.orderId;
+
+      await openRazorpayCheckoutModal({
+        order: orderResp.order,
+        prefill: {
+          name: authUser?.displayName || userProfile?.name || '',
+          email: authUser?.email || userProfile?.email || '',
+        },
+        onSuccess: async rzpResponse => {
+          try {
+            const verification = await verifyRazorpayPaymentApi({
+              tripId: trip.id,
+              razorpay_order_id: rzpResponse.razorpay_order_id,
+              razorpay_payment_id: rzpResponse.razorpay_payment_id,
+              razorpay_signature: rzpResponse.razorpay_signature,
+            });
+            selectRouteOption(trip.id, opt.id);
+            setUnlockedPlan(verification.content.unlockedPlan);
+            setUnlockedContent(verification.content);
+            setPaymentModal({
+              type: 'success',
+              planId: paidPlanId,
+              planName: plan.name,
+              amountInr: plan.priceInr,
+              paymentId: verification.payment.razorpayPaymentId,
+              orderId: verification.payment.razorpayOrderId,
+              tripName: trip.title,
+              routeTitle: opt.title,
+            });
+          } catch (verifyErr: any) {
+            setPaymentModal({
+              type: 'failure',
+              planId: paidPlanId,
+              planName: plan.name,
+              amountInr: plan.priceInr,
+              orderId: rzpResponse.razorpay_order_id,
+              tripName: trip.title,
+              routeTitle: opt.title,
+              errorMessage:
+                verifyErr?.message ||
+                'Payment signature could not be verified on the server. Paid plan remains locked.',
+            });
+          } finally {
+            setCheckoutBusyPlan(null);
+          }
+        },
+        onFailure: async reason => {
+          if (createdOrderId) {
+            await recordPaymentFailureApi({ razorpay_order_id: createdOrderId, reason });
+          }
+          setPaymentModal({
+            type: 'failure',
+            planId: paidPlanId,
+            planName: plan.name,
+            amountInr: plan.priceInr,
+            orderId: createdOrderId,
+            tripName: trip.title,
+            routeTitle: opt.title,
+            errorMessage: reason,
+          });
+          setCheckoutBusyPlan(null);
+        },
+        onDismiss: async () => {
+          if (createdOrderId) {
+            await recordPaymentFailureApi({
+              razorpay_order_id: createdOrderId,
+              reason: 'Checkout was closed before payment completion.',
+            });
+          }
+          setPaymentModal({
+            type: 'failure',
+            planId: paidPlanId,
+            planName: plan.name,
+            amountInr: plan.priceInr,
+            orderId: createdOrderId,
+            tripName: trip.title,
+            routeTitle: opt.title,
+            errorMessage: 'Checkout was cancelled before payment completed. Paid content remains locked.',
+          });
+          setCheckoutBusyPlan(null);
+        },
+      });
+    } catch (err: any) {
+      if (createdOrderId) {
+        await recordPaymentFailureApi({
+          razorpay_order_id: createdOrderId,
+          reason: err?.message || 'Payment initiation failed.',
+        });
+      }
+      setPaymentModal({
+        type: 'failure',
+        planId: paidPlanId,
+        planName: plan.name,
+        amountInr: plan.priceInr,
+        orderId: createdOrderId,
+        tripName: trip.title,
+        routeTitle: opt.title,
+        errorMessage: err?.message || 'Unable to launch Razorpay Checkout. Please try again.',
+      });
+      setCheckoutBusyPlan(null);
+    }
+  };
+
+  const displayRouteOptions = trip
+    ? ensureThreeRouteOptions(
+        trip.routeOptions,
+        trip.origin,
+        trip.destination,
+        trip.itinerary?.length || 3
+      )
+    : [];
+
+  const handleRequestPlanUpgrade = (targetPlan: 'standard' | 'premium') => {
+    if (displayRouteOptions.length === 0) return;
+    const targetIdx = targetPlan === 'standard' ? 1 : 2;
+    const matchedOpt =
+      displayRouteOptions.find((r, idx) => resolvePlanForRouteOption(r, idx).id === targetPlan) ||
+      displayRouteOptions[Math.min(targetIdx, displayRouteOptions.length - 1)];
+    const matchedIdx = displayRouteOptions.indexOf(matchedOpt);
+    handleSelectRoutePlan(matchedOpt, matchedIdx >= 0 ? matchedIdx : targetIdx);
+  };
 
   if (!trip) {
     return (
@@ -250,8 +534,8 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
               <span>Versions ({trip.versions?.length || 0})</span>
             </button>
             <button
-              onClick={() => setActiveTab('share')}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14201a]/90 hover:bg-[#1f3128] border border-[#2b4437] text-xs font-medium text-[#e2ded5] transition-colors"
+              onClick={() => setIsShareModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14201a]/90 hover:bg-[#1f3128] border border-[#52b788]/60 text-xs font-semibold text-[#e2ded5] transition-colors cursor-pointer"
             >
               <Share2 className="w-3.5 h-3.5 text-[#52b788]" />
               <span>Share Trip</span>
@@ -316,7 +600,7 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
               { id: 'budget', label: `Budget & Expenses (${formatCurrency(budgetSummary.recordedActualTotal, trip.currency)})` },
               { id: 'map', label: 'Route & Map Stops' },
               { id: 'weather', label: 'Weather Forecast' },
-              { id: 'share', label: `Companions (${trip.members.length})` },
+              { id: 'share', label: `Share & Companions (${trip.members.length})` },
             ] as const
           ).map(tab => (
             <button
@@ -347,7 +631,7 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
       {activeTab === 'itinerary' && (
         <div className="space-y-6">
           {/* Interactive Route Options & Waypoint Halts Banner */}
-          {trip.routeOptions && trip.routeOptions.length > 0 && (
+          {displayRouteOptions.length > 0 && (
             <div className="p-5 bg-[#14201a] border border-[#2b4437] rounded-2xl shadow-lg space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#23352b] pb-3">
                 <div>
@@ -364,17 +648,25 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
                   </p>
                 </div>
                 <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#1c2c23] border border-[#30483a] text-[#52b788] self-start sm:self-auto">
-                  {trip.routeOptions.length} Route Options
+                  {displayRouteOptions.length} Route Options
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {trip.routeOptions.map((opt) => {
-                  const isSelected = opt.isSelected || (trip.routeOptions?.findIndex(r => r.isSelected) === -1 && opt.id === trip.routeOptions[0].id);
+              <div id="route-selection-cards" className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {displayRouteOptions.map((opt, idx) => {
+                  const plan = resolvePlanForRouteOption(opt, idx);
+                  const isTierUnlocked = isPlanUnlockedForTier(unlockedPlan, plan.id);
+                  const isBusy = checkoutBusyPlan === plan.id;
+                  const isSelected =
+                    (opt.isSelected ||
+                      (displayRouteOptions.findIndex(r => r.isSelected) === -1 &&
+                        opt.id === displayRouteOptions[0].id)) &&
+                    isTierUnlocked;
+
                   return (
                     <div
                       key={opt.id}
-                      onClick={() => selectRouteOption(trip.id, opt.id)}
+                      onClick={() => handleSelectRoutePlan(opt, idx)}
                       className={`cursor-pointer rounded-xl p-4 border transition-all flex flex-col justify-between ${
                         isSelected
                           ? 'bg-[#1b2f24] border-[#52b788] shadow-md ring-1 ring-[#52b788]/40'
@@ -390,11 +682,31 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
                               {opt.badge}
                             </span>
                           )}
-                          {isSelected && (
+                          {isSelected ? (
                             <span className="text-[11px] text-[#52b788] font-bold flex items-center gap-1">
                               <CheckCircle2 className="w-3.5 h-3.5" /> Selected
                             </span>
-                          )}
+                          ) : isTierUnlocked && plan.requiresPayment ? (
+                            <span className="text-[11px] text-[#52b788] font-bold flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Unlocked
+                            </span>
+                          ) : plan.requiresPayment ? (
+                            <span className="text-[11px] text-[#ffd166] font-semibold flex items-center gap-1">
+                              <Lock className="w-3 h-3" /> {plan.shortLabel}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {/* Exact Plan Pricing Header */}
+                        <div className="flex items-baseline justify-between gap-2 pt-1 pb-1.5 border-b border-[#23352b]/80">
+                          <span className="text-[10px] uppercase tracking-wider font-bold text-[#8ca395]">
+                            {plan.shortLabel}
+                          </span>
+                          <span className={`text-lg font-extrabold tracking-tight ${
+                            plan.id === 'free' ? 'text-[#52b788]' : 'text-[#ffd166]'
+                          }`}>
+                            {plan.displayPrice}
+                          </span>
                         </div>
 
                         <h4 className="text-xs font-bold text-white line-clamp-2">{opt.title}</h4>
@@ -411,17 +723,49 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
                             </span>
                           ))}
                         </div>
+
+                        {/* Tier Included Features */}
+                        <ul className="pt-2 space-y-1 border-t border-[#23352b]/60 text-[11px] text-[#b4c8bc]">
+                          {plan.features.map((feat, fIdx) => (
+                            <li key={fIdx} className="flex items-start gap-1.5">
+                              <Check className="w-3 h-3 text-[#52b788] shrink-0 mt-0.5" />
+                              <span>{feat}</span>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
 
-                      <div className="mt-3 pt-2.5 border-t border-[#23352b] flex items-center justify-between text-[11px]">
+                      <div className="mt-3 pt-2.5 border-t border-[#23352b] flex flex-col gap-2 text-[11px]">
                         <span className="text-[#ffd166] font-semibold">{opt.distanceKm} km · {opt.drivingDuration}</span>
                         <button
                           type="button"
-                          className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
-                            isSelected ? 'bg-[#52b788] text-[#0d1612]' : 'bg-[#1e2f25] text-[#9ab0a3] hover:text-white'
+                          disabled={Boolean(checkoutBusyPlan)}
+                          onClick={e => {
+                            e.stopPropagation();
+                            handleSelectRoutePlan(opt, idx);
+                          }}
+                          className={`w-full py-2 px-3 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                            isSelected
+                              ? 'bg-[#52b788] text-[#0d1612]'
+                              : plan.id === 'premium'
+                                ? 'bg-[#ffd166] hover:bg-[#f2c14e] text-[#0c120f]'
+                                : plan.id === 'standard'
+                                  ? 'bg-[#52b788] hover:bg-[#40916c] text-[#0c120f]'
+                                  : 'bg-[#1e2f25] hover:bg-[#274033] text-[#e6f0ea] border border-[#30483a]'
                           }`}
                         >
-                          {isSelected ? 'Active Route' : 'Select'}
+                          {isBusy ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Processing...</span>
+                            </>
+                          ) : isSelected && !plan.requiresPayment ? (
+                            <span>{plan.buttonText}</span>
+                          ) : isTierUnlocked && plan.requiresPayment ? (
+                            <span>{isSelected ? `Active ${plan.name}` : `Open ${plan.name}`}</span>
+                          ) : (
+                            <span>{plan.buttonText}</span>
+                          )}
                         </button>
                       </div>
                     </div>
@@ -430,6 +774,14 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
               </div>
             </div>
           )}
+
+          {/* Server-Verified Unlocked Trip Plan Content Panel */}
+          <PlanUnlockedPanel
+            unlockedPlan={unlockedPlan}
+            content={unlockedContent}
+            loading={isPlanLoading}
+            onRequestUpgrade={handleRequestPlanUpgrade}
+          />
 
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
             {/* Day Selector Sidebar */}
@@ -905,25 +1257,18 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
             </div>
           </div>
 
-          {/* Invite Box */}
-          <div className="p-5 bg-[#182620] border border-[#2b4437] rounded-xl space-y-4">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[#7ea08f]">Shareable Access Link</h4>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                readOnly
-                value={`${window.location.origin}/trips/${trip.id}?invite=tok_${trip.id.substring(0, 8)}`}
-                className="flex-1 bg-[#121c17] border border-[#2b4437] rounded-lg px-3 py-2 text-xs text-[#c0d1c7]"
-              />
-              <button
-                onClick={handleCopyShareLink}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2e5d4b] hover:bg-[#3b755f] text-xs font-semibold text-white transition-colors"
-              >
-                {copiedLink ? <Check className="w-3.5 h-3.5 text-[#52b788]" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedLink ? 'Copied!' : 'Copy Link'}</span>
-              </button>
-            </div>
-          </div>
+          {/* Temporary Share Link Generator & Management */}
+          <TemporarySharePanel
+            trip={trip}
+            ownerDisplayName={userProfile?.name || 'TIRTHESH KOTHARI'}
+            onPreviewShare={shareId => {
+              if (onOpenSharePreview) {
+                onOpenSharePreview(shareId);
+              } else {
+                window.open(`${window.location.origin}/?share=${encodeURIComponent(shareId)}`, '_blank', 'noopener,noreferrer');
+              }
+            }}
+          />
 
           {/* Members List */}
           <div className="space-y-3">
@@ -1257,6 +1602,98 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
         trip={trip}
         isOpen={isVersionModalOpen}
         onClose={() => setIsVersionModalOpen(false)}
+      />
+
+      {/* MODAL: TEMPORARY SHARE LINK GENERATOR */}
+      {isShareModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-modal-title"
+        >
+          <div className="w-full max-w-2xl bg-[#121c17] border border-[#2b4437] rounded-2xl p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#23352b] pb-3">
+              <div>
+                <h3 id="share-modal-title" className="text-base font-bold text-white flex items-center gap-2">
+                  <Share2 className="w-4 h-4 text-[#52b788]" />
+                  <span>Share Itinerary — {trip.title}</span>
+                </h3>
+                <p className="text-xs text-[#8ca395] mt-0.5">
+                  Generate a temporary read-only link or manage travel companions.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsShareModalOpen(false)}
+                aria-label="Close share dialog"
+                className="p-1.5 rounded-lg bg-[#182620] hover:bg-[#22352c] text-[#9eb2a7] hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <TemporarySharePanel
+              trip={trip}
+              ownerDisplayName={userProfile?.name || 'TIRTHESH KOTHARI'}
+              compact
+              onPreviewShare={shareId => {
+                setIsShareModalOpen(false);
+                if (onOpenSharePreview) {
+                  onOpenSharePreview(shareId);
+                } else {
+                  window.open(`${window.location.origin}/?share=${encodeURIComponent(shareId)}`, '_blank', 'noopener,noreferrer');
+                }
+              }}
+            />
+
+            <div className="flex items-center justify-between pt-2 border-t border-[#23352b] text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsShareModalOpen(false);
+                  setActiveTab('share');
+                }}
+                className="text-[#52b788] hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Manage Travel Companions ({trip.members.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsShareModalOpen(false)}
+                className="px-4 py-1.5 rounded-lg border border-[#2b4437] text-[#c0d1c7] hover:bg-[#1a2b22] cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RAZORPAY PAYMENT SUCCESS / FAILURE MODAL */}
+      <PaymentStatusModal
+        state={paymentModal}
+        onClose={() => setPaymentModal(null)}
+        onViewTripPlan={() => {
+          setPaymentModal(null);
+          scrollToUnlockedPlan();
+        }}
+        onRetryPayment={retryPlanId => {
+          setPaymentModal(null);
+          if (retryPlanId === 'standard' || retryPlanId === 'premium') {
+            handleRequestPlanUpgrade(retryPlanId);
+          } else if (trip?.routeOptions?.[0]) {
+            handleSelectRoutePlan(trip.routeOptions[0], 0);
+          }
+        }}
+        onBackToRoutes={() => {
+          setPaymentModal(null);
+          document.getElementById('route-selection-cards')?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'center',
+          });
+        }}
       />
     </div>
   );

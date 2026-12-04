@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -10,6 +11,9 @@ import {
 } from './src/server/gemini-api';
 import { generateSmartItinerary } from './src/lib/ai/itinerary-generator';
 import { generateSmartCopilotFallback } from './src/lib/trip-logic';
+import { SharedItineraryRecord, SharedItineraryRecordSchema } from './src/types/travel';
+import { PaymentStoreService } from './src/server/payment-service';
+import { createPaymentRouter } from './src/server/payment-routes';
 
 dotenv.config();
 
@@ -18,9 +22,24 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
+  const PORT = 3000;
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(
+    express.json({
+      limit: '10mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
+
+  // =========================================================
+  // RAZORPAY 3-TIER PAYMENT & TRIP-PLAN UNLOCKING ROUTES
+  // =========================================================
+  const paymentService = new PaymentStoreService({
+    dbFilePath: path.resolve(__dirname, '.data', 'payments-db.json'),
+  });
+  app.use(createPaymentRouter(paymentService));
 
   // Health check
   app.get('/api/health', (req: Request, res: Response) => {
@@ -336,6 +355,148 @@ async function startServer() {
     }
 
     res.json(results);
+  });
+
+  // =========================================================
+  // TEMPORARY SHAREABLE ITINERARY LINKS API (/api/shares)
+  // =========================================================
+  const SHARE_DATA_DIR = path.resolve(__dirname, '.data');
+  const SHARE_DATA_FILE = path.join(SHARE_DATA_DIR, 'shared-itineraries.json');
+  const shareStore = new Map<string, SharedItineraryRecord>();
+
+  const loadShareStore = () => {
+    try {
+      if (fs.existsSync(SHARE_DATA_FILE)) {
+        const raw = fs.readFileSync(SHARE_DATA_FILE, 'utf-8');
+        const parsed = JSON.parse(raw) as Record<string, SharedItineraryRecord>;
+        for (const [key, val] of Object.entries(parsed)) {
+          shareStore.set(key, val);
+        }
+      }
+    } catch (err) {
+      console.warn('Could not load persisted share store:', err);
+    }
+  };
+
+  const persistShareStore = () => {
+    try {
+      if (!fs.existsSync(SHARE_DATA_DIR)) {
+        fs.mkdirSync(SHARE_DATA_DIR, { recursive: true });
+      }
+      const serialized = JSON.stringify(Object.fromEntries(shareStore.entries()));
+      fs.writeFileSync(SHARE_DATA_FILE, serialized, 'utf-8');
+    } catch (err) {
+      console.warn('Could not persist share store:', err);
+    }
+  };
+
+  loadShareStore();
+
+  // Create a new temporary share link
+  app.post('/api/shares', (req: Request, res: Response) => {
+    try {
+      const parsed = SharedItineraryRecordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'Invalid temporary share payload.',
+          details: parsed.error.issues.map(i => i.message).slice(0, 3),
+        });
+      }
+
+      const record = parsed.data;
+      const nowMs = Date.now();
+      if (record.expiresAtMs <= nowMs) {
+        return res.status(400).json({ error: 'Expiration timestamp must be in the future.' });
+      }
+      if (record.revoked) {
+        return res.status(400).json({ error: 'Cannot create a pre-revoked share link.' });
+      }
+
+      shareStore.set(record.id, record);
+      persistShareStore();
+      return res.status(201).json({ share: record });
+    } catch (err: any) {
+      console.error('Error creating temporary share link:', err);
+      return res.status(500).json({ error: 'Failed to create temporary share link.' });
+    }
+  });
+
+  // List temporary share links for a specific trip
+  app.get('/api/shares/by-trip/:tripId', (req: Request, res: Response) => {
+    const tripId = String(req.params.tripId || '');
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(tripId)) {
+      return res.status(400).json({ error: 'Invalid trip ID format.' });
+    }
+    const matches = Array.from(shareStore.values())
+      .filter(s => s.tripId === tripId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return res.json({ shares: matches });
+  });
+
+  // Fetch an active temporary share link by ID
+  app.get('/api/shares/:shareId', (req: Request, res: Response) => {
+    const shareId = String(req.params.shareId || '');
+    if (!/^[a-zA-Z0-9_-]{8,128}$/.test(shareId)) {
+      return res.status(400).json({ error: 'Invalid share link ID.' });
+    }
+
+    const record = shareStore.get(shareId);
+    if (!record) {
+      return res.json({ status: 'not_found', share: null });
+    }
+
+    if (record.revoked) {
+      return res.json({ status: 'revoked', revoked: true, share: null });
+    }
+
+    if (record.expiresAtMs <= Date.now()) {
+      return res.json({ status: 'expired', expired: true, expiresAt: record.expiresAt, share: null });
+    }
+
+    return res.json({ status: 'active', share: record });
+  });
+
+  // Update (revoke, extend, or rename label) a temporary share link
+  app.patch('/api/shares/:shareId', (req: Request, res: Response) => {
+    const shareId = String(req.params.shareId || '');
+    if (!/^[a-zA-Z0-9_-]{8,128}$/.test(shareId)) {
+      return res.status(400).json({ error: 'Invalid share link ID.' });
+    }
+
+    const existing = shareStore.get(shareId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Share link not found.' });
+    }
+
+    const { revoked, expiresInHours, extendByHours, label } = req.body || {};
+    const nowMs = Date.now();
+    const updated: SharedItineraryRecord = {
+      ...existing,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+
+    if (typeof revoked === 'boolean') {
+      updated.revoked = revoked;
+    }
+    if (typeof extendByHours === 'number' && extendByHours >= 1 && extendByHours <= 720) {
+      const baseMs = Math.max(nowMs, existing.expiresAtMs || nowMs);
+      const maxExpiresAtMs = nowMs + 720 * 60 * 60 * 1000;
+      const nextExpiresAtMs = Math.min(maxExpiresAtMs, baseMs + Math.round(extendByHours) * 60 * 60 * 1000);
+      updated.expiresAtMs = nextExpiresAtMs;
+      updated.expiresAt = new Date(nextExpiresAtMs).toISOString();
+      updated.expiresInHours = Math.min(720, Math.max(1, Math.round((nextExpiresAtMs - nowMs) / (60 * 60 * 1000))));
+    } else if (typeof expiresInHours === 'number' && expiresInHours >= 1 && expiresInHours <= 720) {
+      updated.expiresInHours = Math.round(expiresInHours);
+      updated.expiresAtMs = nowMs + updated.expiresInHours * 60 * 60 * 1000;
+      updated.expiresAt = new Date(updated.expiresAtMs).toISOString();
+    }
+    if (typeof label === 'string') {
+      updated.label = label.trim().slice(0, 120);
+    }
+
+    shareStore.set(shareId, updated);
+    persistShareStore();
+    return res.json({ share: updated });
   });
 
   // Serve static files or Vite middlewares

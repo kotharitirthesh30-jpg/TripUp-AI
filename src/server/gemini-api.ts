@@ -1,8 +1,51 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { GenerationInput, GenerationResult } from '../lib/ai/itinerary-generator';
 import { generateSmartItinerary } from '../lib/ai/itinerary-generator';
-import { Trip, CopilotResponse, CopilotProposedChange } from '../types/travel';
+import { Trip, CopilotResponse } from '../types/travel';
 import { generateSmartCopilotFallback } from '../lib/trip-logic';
+import { ensureThreeRouteOptions } from '../lib/payment-plans';
+
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEPRECATED_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'gemini-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-pro',
+  'gemini-2.0-flash-thinking',
+  'gemini-3.8-flash',
+]);
+
+function resolveGeminiModel(): string {
+  const configured = (process.env.GEMINI_MODEL || '').trim();
+  if (!configured || DEPRECATED_MODELS.has(configured)) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return configured;
+}
+
+function isGemini4Model(model: string): boolean {
+  return model.startsWith('gemini-4-');
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function parseJsonResponse(rawText: string): any {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned);
+}
 
 function getAiClient(): GoogleGenAI {
   return new GoogleGenAI({
@@ -29,7 +72,7 @@ export async function generateGeminiItinerary(input: GenerationInput): Promise<G
 
   try {
     const ai = getAiClient();
-    const model = process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+    const model = resolveGeminiModel();
 
     const prompt = `
 You are TripUp AI's principal master travel architect. Generate a rich, non-generic, chronologically coherent travel itinerary with detailed options.
@@ -50,10 +93,11 @@ CRITICAL INSTRUCTIONS:
 1. NEVER USE GENERIC PLACEHOLDERS like "Signature Landmark Exploration", "Local Craft Walk", or "Sunset Viewpoint & Culinary Discovery".
 2. Ground all places, highways, halts, and dining in real geographical landmarks (e.g. for Nashik to Goa: feature Kolhapur/Amboli Ghat halt, Fort Aguada, Calangute/Baga beach watersports, Anjuna sunset cliffs, Basilica of Bom Jesus Old Goa, Fontainhas Latin Quarter, and Goan Veg Thali/Solkadhi; for Nashik to Tithal: Saputara Hill Station, Saptashrungi, Tithal Black Sand, BAPS Swaminarayan Mandir, Sai Baba Temple, Valsad Gujarati Thali).
 3. ITINERARY WITH OPTIONS:
-   - Provide 2-3 "routeOptions" for the journey between Origin and Destination (e.g. Option 1: Scenic Mountain/Ghat Halt Route, Option 2: Spiritual & Cultural Heritage Halt, Option 3: Direct Express Route).
+   - Provide EXACTLY 3 "routeOptions" for the journey between Origin and Destination: Option 1 (Scenic Waypoint Halt Route), Option 2 (Direct Express Corridor), and Option 3 (Historic & Sacred Heritage Detour).
    - For every activity, provide an "options" array with 2 distinct alternatives (Option A and Option B, e.g. watersports/adventure vs heritage/cultural or royal thali dining vs sunset promenade trail).
 4. USER CUSTOM PROMPT COMPLIANCE: If the user asked for a midway halt between source and destination (e.g. "I need a halt between source and destination for a day and explore nearby area"), dedicate Day 1 or a full day to exploring that exact midway halt.
 5. FOOD PREFERENCE COMPLIANCE: If Food Preference is "pure_veg", ALL dining recommendations MUST be 100% vegetarian / Jain friendly (strictly no meat, fish, or egg; mention authentic regional dishes like Gujarati/Goan/Maharashtrian vegetarian thali, rotla, and sweets). If "only_nonveg", emphasize authentic local meat and coastal seafood.
+6. CONCISENESS & SPEED: Keep every description to 1 short sentence, generate exactly 3 well-paced activities per day, and keep options compact so the complete JSON responds quickly.
 
 Return ONLY valid JSON matching this schema:
 {
@@ -115,24 +159,28 @@ Return ONLY valid JSON matching this schema:
     const generatePromise = ai.models.generateContent({
       model,
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        temperature: 0.4,
-      },
+      config: isGemini4Model(model)
+        ? {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          }
+        : {
+            responseMimeType: 'application/json',
+          },
     });
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('AI model timeout (exceeded 3.5s)')), 3500)
+    const response = await withTimeout(
+      generatePromise,
+      45000,
+      'AI model timeout (exceeded 45s)'
     );
-
-    const response = await Promise.race([generatePromise, timeoutPromise]);
 
     const text = response.text;
     if (!text) {
       throw new Error('Empty response from Gemini API');
     }
 
-    const parsed = JSON.parse(text);
+    const parsed = parseJsonResponse(text);
     if (!parsed.days || !Array.isArray(parsed.days) || parsed.days.length === 0) {
       throw new Error('Gemini response missing valid days array');
     }
@@ -141,9 +189,12 @@ Return ONLY valid JSON matching this schema:
       title: parsed.title || `${input.destination} Journey`,
       summary: parsed.summary || `Personalized trip to ${input.destination}`,
       days: parsed.days,
-      routeOptions: (parsed.routeOptions && parsed.routeOptions.length > 0)
-        ? parsed.routeOptions
-        : generateSmartItinerary(input).routeOptions,
+      routeOptions: ensureThreeRouteOptions(
+        parsed.routeOptions,
+        input.origin,
+        input.destination,
+        parsed.days.length
+      ),
       source: 'gemini-ai',
       modelUsed: model,
     };
@@ -192,7 +243,7 @@ export async function queryGoogleMapsGrounding(destination: string, lat?: number
 
   try {
     const ai = getAiClient();
-    const model = 'gemini-3.8-flash';
+    const model = DEFAULT_GEMINI_MODEL;
 
     const config: any = {
       tools: [{ googleMaps: {} }],
@@ -293,7 +344,7 @@ export async function queryGoogleSearchGrounding(destination: string, query?: st
 
   try {
     const ai = getAiClient();
-    const model = 'gemini-3.8-flash';
+    const model = DEFAULT_GEMINI_MODEL;
 
     const promptText = query
       ? `Search live information for ${destination}: ${query}`
@@ -371,7 +422,7 @@ export async function generateGeminiCopilotReply(
 
   try {
     const ai = getAiClient();
-    const model = process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+    const model = resolveGeminiModel();
 
     // Build condensed snapshot of the trip for the model
     const tripOverview = {
@@ -442,23 +493,27 @@ CRITICAL RULES:
     const generatePromise = ai.models.generateContent({
       model,
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        temperature: 0.3,
-      },
+      config: isGemini4Model(model)
+        ? {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          }
+        : {
+            responseMimeType: 'application/json',
+          },
     });
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('AI model timeout (exceeded 3.8s)')), 3800)
+    const response = await withTimeout(
+      generatePromise,
+      25000,
+      'AI model timeout (exceeded 25s)'
     );
-
-    const response = await Promise.race([generatePromise, timeoutPromise]);
     const text = response.text;
     if (!text) {
       throw new Error('Empty response from Copilot Gemini model');
     }
 
-    const parsed = JSON.parse(text);
+    const parsed = parseJsonResponse(text);
     return {
       reply: parsed.reply || `I have updated your itinerary according to your request.`,
       proposedChanges: Array.isArray(parsed.proposedChanges) ? parsed.proposedChanges : [],

@@ -6,7 +6,9 @@ import {
   TripMemberRole,
   CopilotProposedChange,
   CopilotResponse,
-  TripVersionSnapshot
+  TripVersionSnapshot,
+  SharedItineraryRecord,
+  SharedTripSnapshot,
 } from '../types/travel';
 
 /**
@@ -808,6 +810,216 @@ export function calculateRouteLegs(
 
   return legs;
 }
+
+// ==========================================
+// TEMPORARY SHARE LINK PURE LOGIC
+// ==========================================
+
+export interface ShareDurationPreset {
+  id: '1h' | '24h' | '7d' | '30d';
+  label: string;
+  description: string;
+  hours: number;
+}
+
+export const SHARE_DURATION_PRESETS: ShareDurationPreset[] = [
+  { id: '1h', label: '1 Hour', description: 'Quick review session', hours: 1 },
+  { id: '24h', label: '24 Hours', description: 'Recommended for day sharing', hours: 24 },
+  { id: '7d', label: '7 Days', description: 'Great for trip planning week', hours: 168 },
+  { id: '30d', label: '30 Days', description: 'Full pre-trip window', hours: 720 },
+];
+
+/**
+ * Generates a cryptographically strong, URL-safe temporary share token (>= 12 chars).
+ */
+export function generateShareId(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let token = '';
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(20);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      token += alphabet[bytes[i] % alphabet.length];
+    }
+  } else {
+    for (let i = 0; i < 20; i++) {
+      token += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+  }
+  return `shr_${token}`;
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(item => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/**
+ * Produces a PII-free, Firestore-bounded snapshot of a Trip for temporary read-only sharing.
+ * Strips companion emails (`members`) and owner account IDs (`userId`).
+ */
+export function sanitizeTripForShare(trip: Trip, includeBudget: boolean): SharedTripSnapshot {
+  const sanitizedItinerary = (trip.itinerary || []).slice(0, 60).map(day => ({
+    ...day,
+    activities: (day.activities || []).map(act => ({
+      ...act,
+      estimatedCost: includeBudget ? Math.max(0, Number(act.estimatedCost) || 0) : 0,
+      address: cleanMapsLocation(act.title, act.address, trip.destination),
+    })),
+  }));
+
+  const snapshot: SharedTripSnapshot = {
+    id: (trip.id || 'trip_shared').slice(0, 128),
+    title: (trip.title || 'Untitled Trip').slice(0, 200),
+    origin: (trip.origin || 'Origin').slice(0, 150),
+    destination: (trip.destination || 'Destination').slice(0, 150),
+    startDate: (trip.startDate || '').slice(0, 30),
+    endDate: (trip.endDate || '').slice(0, 30),
+    travelers: Math.min(100, Math.max(1, Number(trip.travelers) || 1)),
+    budgetAmount: includeBudget ? Math.max(0, Number(trip.budgetAmount) || 0) : 0,
+    currency: (trip.currency || 'USD').slice(0, 10),
+    travelStyle: trip.travelStyle || 'balanced',
+    coverImageUrl: trip.coverImageUrl,
+    routeOptions: trip.routeOptions,
+    itinerary: sanitizedItinerary,
+    expenses: includeBudget ? (trip.expenses || []) : [],
+    dietaryPreference: trip.dietaryPreference,
+    customPrompt: trip.customPrompt,
+  };
+
+  return stripUndefinedDeep(snapshot);
+}
+
+/**
+ * Deterministically creates a temporary share record with bounded expiration (1h to 720h).
+ */
+export function createTemporaryShareRecord(
+  trip: Trip,
+  options: {
+    ownerId: string;
+    ownerDisplayName: string;
+    expiresInHours: number;
+    includeBudget: boolean;
+    label?: string;
+    nowMs?: number;
+    shareId?: string;
+  }
+): SharedItineraryRecord {
+  const nowMs = options.nowMs ?? Date.now();
+  const clampedHours = Math.min(720, Math.max(1, Math.round(options.expiresInHours || 24)));
+  const expiresAtMs = nowMs + clampedHours * 60 * 60 * 1000;
+
+  return {
+    id: (options.shareId || generateShareId()).slice(0, 128),
+    tripId: (trip.id || 'trip_unknown').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+    ownerId: (options.ownerId || 'local_owner').slice(0, 128),
+    ownerDisplayName: (options.ownerDisplayName || 'TripUp Traveler').slice(0, 120),
+    label: (options.label || '').trim().slice(0, 120),
+    includeBudget: Boolean(options.includeBudget),
+    revoked: false,
+    expiresInHours: clampedHours,
+    createdAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    expiresAtMs,
+    updatedAt: new Date(nowMs).toISOString(),
+    tripSnapshot: sanitizeTripForShare(trip, Boolean(options.includeBudget)),
+  };
+}
+
+/**
+ * Adds hours to an existing expiration timestamp (or from now if already expired),
+ * capped at 720 hours (30 days) from `nowMs` to comply with Firestore rules.
+ */
+export function computeExtendedShareExpiration(
+  currentExpiresAtMs: number,
+  addHours: number,
+  nowMs: number = Date.now()
+): { expiresAtMs: number; expiresAt: string; expiresInHours: number } {
+  const safeAddHours = Math.min(720, Math.max(1, Math.round(addHours || 24)));
+  const maxExpiresAtMs = nowMs + 720 * 60 * 60 * 1000;
+  const baseMs = Math.max(nowMs, Number(currentExpiresAtMs) || nowMs);
+  const nextExpiresAtMs = Math.min(maxExpiresAtMs, baseMs + safeAddHours * 60 * 60 * 1000);
+  const remainingHours = Math.min(720, Math.max(1, Math.round((nextExpiresAtMs - nowMs) / (60 * 60 * 1000))));
+  return {
+    expiresAtMs: nextExpiresAtMs,
+    expiresAt: new Date(nextExpiresAtMs).toISOString(),
+    expiresInHours: remainingHours,
+  };
+}
+
+/**
+ * Checks whether a temporary share link is currently valid (not revoked and not expired).
+ */
+export function isShareLinkActive(
+  record: Pick<SharedItineraryRecord, 'revoked' | 'expiresAtMs'>,
+  nowMs: number = Date.now()
+): boolean {
+  return !record.revoked && record.expiresAtMs > nowMs;
+}
+
+/**
+ * Formats remaining validity duration into a human-friendly countdown string.
+ */
+export function formatRemainingShareTime(expiresAtMs: number, nowMs: number = Date.now()): string {
+  const diffMs = expiresAtMs - nowMs;
+  if (diffMs <= 0) return 'Expired';
+
+  const totalMinutes = Math.ceil(diffMs / 60000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m remaining`;
+  }
+
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    return remMinutes > 0 ? `${totalHours}h ${remMinutes}m remaining` : `${totalHours}h remaining`;
+  }
+
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h remaining` : `${days}d remaining`;
+}
+
+/**
+ * Builds the canonical temporary share URL for the current origin.
+ */
+export function buildShareableUrl(origin: string, shareId: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  return `${cleanOrigin}/?share=${encodeURIComponent(shareId)}`;
+}
+
+/**
+ * Parses a temporary share ID from query parameters (?share=... or ?share_token=...) or /shared/:id path.
+ */
+export function parseShareIdFromUrl(pathname: string, search: string): string | null {
+  try {
+    const params = new URLSearchParams(search || '');
+    const queryShare = params.get('share') || params.get('share_token');
+    if (queryShare && /^[a-zA-Z0-9_-]{8,128}$/.test(queryShare)) {
+      return queryShare;
+    }
+
+    const match = (pathname || '').match(/\/shared\/([a-zA-Z0-9_-]{8,128})/);
+    if (match && match[1]) {
+      return match[1];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 
 
 
