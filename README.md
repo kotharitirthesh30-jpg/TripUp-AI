@@ -1,4 +1,4 @@
-# TripUp AI — Intelligent 3D Travel Planning Platform
+# TripUp AI — Intelligent Travel Planning Platform
 
 **Brand Name:** TripUp AI  
 **Tagline:** Your journey, intelligently planned.  
