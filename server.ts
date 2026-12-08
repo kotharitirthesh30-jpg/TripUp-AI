@@ -12,8 +12,6 @@ import {
 import { generateSmartItinerary } from './src/lib/ai/itinerary-generator';
 import { generateSmartCopilotFallback } from './src/lib/trip-logic';
 import { SharedItineraryRecord, SharedItineraryRecordSchema } from './src/types/travel';
-import { PaymentStoreService } from './src/server/payment-service';
-import { createPaymentRouter } from './src/server/payment-routes';
 
 dotenv.config();
 
@@ -24,22 +22,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(
-    express.json({
-      limit: '10mb',
-      verify: (req, _res, buf) => {
-        (req as Request & { rawBody?: Buffer }).rawBody = buf;
-      },
-    })
-  );
-
-  // =========================================================
-  // RAZORPAY 3-TIER PAYMENT & TRIP-PLAN UNLOCKING ROUTES
-  // =========================================================
-  const paymentService = new PaymentStoreService({
-    dbFilePath: path.resolve(__dirname, '.data', 'payments-db.json'),
-  });
-  app.use(createPaymentRouter(paymentService));
+  app.use(express.json({ limit: '10mb' }));
 
   // Health check
   app.get('/api/health', (req: Request, res: Response) => {

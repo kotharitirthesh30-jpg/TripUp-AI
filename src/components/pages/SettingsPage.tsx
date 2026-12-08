@@ -2,10 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useTravel } from '../../context/TravelContext';
 import { Settings, User, DollarSign, Globe, Check, Shield, Key } from 'lucide-react';
 import { GoogleLoginButton } from '../auth/GoogleLoginButton';
-import { AdminPaymentsSection } from '../payments/AdminPaymentsSection';
 
 export const SettingsPage: React.FC = () => {
-  const { userProfile, updateUserProfile, authUser } = useTravel();
+  const { userProfile, updateUserProfile } = useTravel();
 
   const [name, setName] = useState(userProfile.name);
   const [email, setEmail] = useState(userProfile.email);
@@ -150,10 +149,6 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
       </form>
-
-      {authUser?.emailVerified && authUser.email?.toLowerCase() === 'kotharitirthesh30@gmail.com' && (
-        <AdminPaymentsSection />
-      )}
     </div>
   );
 };

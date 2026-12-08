@@ -25,6 +25,9 @@ import {
   formatRemainingShareTime,
   buildShareableUrl,
   parseShareIdFromUrl,
+  ensureThreeRouteOptions,
+  buildInitialTripExpenses,
+  hydrateIncompleteTripExpenses,
 } from './trip-logic';
 import { Expense, Activity, Trip, TripVersionSnapshot } from '../types/travel';
 
@@ -1087,6 +1090,116 @@ test('computeExtendedShareExpiration adds hours to existing expiry and caps at 7
   assert.equal(revived.expiresInHours, 24);
   assert.equal(revived.expiresAtMs, nowMs + 24 * 3600_000);
 });
+
+test('ensureThreeRouteOptions always returns 3 free route options with no paid tier restrictions', () => {
+  const options = ensureThreeRouteOptions([], 'Mumbai', 'Goa', 4);
+  assert.equal(options.length, 3);
+  assert.equal(options[0].isSelected, true);
+  assert.ok(options.every(o => o.title.includes('Mumbai') && o.title.includes('Goa')));
+  const serialized = JSON.stringify(options);
+  assert.equal(serialized.includes('₹99'), false);
+  assert.equal(serialized.includes('₹199'), false);
+
+  // Preserves custom AI-generated options and fills remaining slots up to 3
+  const partial = ensureThreeRouteOptions([options[0]], 'Mumbai', 'Goa', 4);
+  assert.equal(partial.length, 3);
+  assert.equal(partial[0].id, options[0].id);
+});
+
+test('buildInitialTripExpenses populates all 6 categories including Food and Attractions within budget', () => {
+  const expenses = buildInitialTripExpenses({
+    tripId: 'trip-budget-1',
+    budgetAmount: 85000,
+    currency: 'INR',
+    startDate: '2026-11-10',
+    accommodationPreference: 'boutique hotel',
+    transportPreferences: ['private_car'],
+    dietaryPreference: 'pure_veg',
+  });
+
+  const summary = calculateBudgetSummary(85000, expenses);
+  assert.equal(expenses.length, 6);
+  assert.ok(summary.categoryBreakdown.accommodation.actual > 0, 'Accommodation should be non-zero');
+  assert.ok(summary.categoryBreakdown.food.actual > 0, 'Food should be non-zero');
+  assert.ok(summary.categoryBreakdown.transport.actual > 0, 'Transport should be non-zero');
+  assert.ok(summary.categoryBreakdown.attractions.actual > 0, 'Attractions should be non-zero');
+  assert.ok(summary.categoryBreakdown.shopping.actual > 0, 'Shopping should be non-zero');
+  assert.ok(summary.categoryBreakdown.other.actual > 0, 'Other should be non-zero');
+  assert.equal(summary.isOverBudget, false, 'Initial allocation must stay within budget');
+  assert.ok(summary.remainingBudget > 0, 'Initial allocation should retain a reserve surplus');
+  assert.ok(expenses.some(e => e.category === 'food' && e.description.includes('Pure Vegetarian')));
+
+  // Zero-start budget keeps actual spending at 0
+  const zeroExpenses = buildInitialTripExpenses({
+    budgetAmount: 0,
+    currency: 'INR',
+    startDate: '2026-11-10',
+  });
+  const zeroSummary = calculateBudgetSummary(0, zeroExpenses);
+  assert.equal(zeroSummary.recordedActualTotal, 0);
+});
+
+test('hydrateIncompleteTripExpenses fills missing Food/Attractions/Shopping/Other on legacy 2-item trips without altering existing entries', () => {
+  const legacyTrip: Trip = {
+    id: 'trip-legacy-85k',
+    userId: 'u1',
+    title: 'Legacy Goa Trip',
+    origin: 'Mumbai',
+    destination: 'Goa',
+    startDate: '2026-11-10',
+    endDate: '2026-11-14',
+    travelers: 2,
+    budgetAmount: 85000,
+    currency: 'INR',
+    travelStyle: 'balanced',
+    interests: ['food', 'culture'],
+    transportPreferences: ['private_car'],
+    accommodationPreferences: 'boutique hotel',
+    dietaryPreference: 'veg_nonveg',
+    status: 'upcoming',
+    createdAt: '2026-11-01T00:00:00Z',
+    updatedAt: '2026-11-01T00:00:00Z',
+    itinerary: [],
+    members: [],
+    expenses: [
+      {
+        id: 'exp-1',
+        tripId: 'trip-legacy-85k',
+        category: 'accommodation',
+        description: 'boutique hotel Booking',
+        estimatedAmount: 38250,
+        actualAmount: 38250,
+        currency: 'INR',
+        expenseDate: '2026-11-10',
+      },
+      {
+        id: 'exp-2',
+        tripId: 'trip-legacy-85k',
+        category: 'transport',
+        description: 'Private Car / Fuel & Tolls',
+        estimatedAmount: 12750,
+        actualAmount: 12750,
+        currency: 'INR',
+        expenseDate: '2026-11-10',
+      },
+    ],
+  };
+
+  const hydrated = hydrateIncompleteTripExpenses(legacyTrip);
+  const summary = calculateBudgetSummary(legacyTrip.budgetAmount, hydrated);
+
+  // Preserves original Transport & Accommodation exact amounts
+  assert.equal(summary.categoryBreakdown.accommodation.actual, 38250);
+  assert.equal(summary.categoryBreakdown.transport.actual, 12750);
+  // Populates missing categories from remaining ₹34,000 budget
+  assert.ok(summary.categoryBreakdown.food.actual > 0, 'Food must be hydrated > 0');
+  assert.ok(summary.categoryBreakdown.attractions.actual > 0, 'Attractions must be hydrated > 0');
+  assert.ok(summary.categoryBreakdown.shopping.actual > 0, 'Shopping must be hydrated > 0');
+  assert.ok(summary.categoryBreakdown.other.actual > 0, 'Other must be hydrated > 0');
+  assert.equal(summary.isOverBudget, false, 'Hydrated total must stay within ₹85,000 budget');
+});
+
+
 
 
 

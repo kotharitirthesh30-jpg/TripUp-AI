@@ -16,7 +16,6 @@ import {
   AlertTriangle,
   Heart
 } from 'lucide-react';
-import { PaymentHistorySection } from '../payments/PaymentHistorySection';
 
 interface UserDashboardProps {
   onOpenTrip: (tripId: string) => void;
@@ -293,9 +292,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
       )}
-
-      {/* Payment & Plan History Section */}
-      <PaymentHistorySection onOpenTrip={onOpenTrip} />
 
       {/* CONFIRM DELETE MODAL */}
       {tripToDelete && (

@@ -2,8 +2,7 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { GenerationInput, GenerationResult } from '../lib/ai/itinerary-generator';
 import { generateSmartItinerary } from '../lib/ai/itinerary-generator';
 import { Trip, CopilotResponse } from '../types/travel';
-import { generateSmartCopilotFallback } from '../lib/trip-logic';
-import { ensureThreeRouteOptions } from '../lib/payment-plans';
+import { generateSmartCopilotFallback, ensureThreeRouteOptions } from '../lib/trip-logic';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const DEPRECATED_MODELS = new Set([

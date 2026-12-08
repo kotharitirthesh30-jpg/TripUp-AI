@@ -9,19 +9,338 @@ import {
   TripVersionSnapshot,
   SharedItineraryRecord,
   SharedTripSnapshot,
+  RouteOption,
 } from '../types/travel';
+
+/**
+ * Maps an itinerary activity category to its corresponding budget ExpenseCategory
+ */
+export function mapActivityCategoryToExpenseCategory(category: string | undefined): ExpenseCategory {
+  const normalized = (category || '').toLowerCase();
+  if (normalized === 'food') return 'food';
+  if (normalized === 'shopping') return 'shopping';
+  if (
+    normalized === 'culture' ||
+    normalized === 'nature' ||
+    normalized === 'adventure' ||
+    normalized === 'heritage' ||
+    normalized === 'architecture' ||
+    normalized === 'nightlife'
+  ) {
+    return 'attractions';
+  }
+  return 'other';
+}
+
+/**
+ * Sums estimated costs from itinerary activities grouped by ExpenseCategory
+ */
+export function sumItineraryCostsByCategory(itineraryDays: Trip['itinerary'] = []): Record<ExpenseCategory, number> {
+  const sums: Record<ExpenseCategory, number> = {
+    transport: 0,
+    accommodation: 0,
+    food: 0,
+    attractions: 0,
+    shopping: 0,
+    other: 0,
+  };
+
+  for (const day of itineraryDays || []) {
+    for (const act of day.activities || []) {
+      const cost = Number(act.estimatedCost) || 0;
+      if (cost > 0) {
+        const expCat = mapActivityCategoryToExpenseCategory(act.category);
+        sums[expCat] += cost;
+      }
+    }
+  }
+  return sums;
+}
+
+/**
+ * Builds a complete, balanced set of initial itemized trip expenses across all 6 categories
+ * (accommodation, food, transport, attractions, shopping, other) proportional to the trip budget
+ * and informed by itinerary activity estimates.
+ */
+export function buildInitialTripExpenses(params: {
+  tripId?: string;
+  budgetAmount: number;
+  currency: string;
+  startDate: string;
+  itinerary?: Trip['itinerary'];
+  accommodationPreference?: string;
+  transportPreferences?: string[];
+  dietaryPreference?: string;
+}): Expense[] {
+  const {
+    tripId = '',
+    budgetAmount,
+    currency,
+    startDate,
+    itinerary = [],
+    accommodationPreference = 'Boutique Hotel',
+    transportPreferences = [],
+    dietaryPreference = 'veg_nonveg',
+  } = params;
+
+  const safeBudget = Math.max(0, Number(budgetAmount) || 0);
+  const itinerarySums = sumItineraryCostsByCategory(itinerary);
+  const ts = Date.now();
+
+  const accomLabel = accommodationPreference
+    ? `${accommodationPreference.charAt(0).toUpperCase()}${accommodationPreference.slice(1)} Stay & Booking`
+    : 'Hotel & Accommodation Booking';
+
+  const transportLabel = transportPreferences.includes('private_car')
+    ? 'Private Car / Fuel & Tolls'
+    : 'Transit, Transfers & Passes';
+
+  const foodLabel =
+    dietaryPreference === 'jain_veg'
+      ? 'Jain Vegetarian Dining, Cafes & Meals'
+      : dietaryPreference === 'pure_veg'
+        ? 'Pure Vegetarian Dining, Cafes & Meals'
+        : dietaryPreference === 'vegan'
+          ? 'Plant-Based Dining, Cafes & Meals'
+          : 'Local Dining, Restaurants & Meals';
+
+  // Zero-start flexible budget: keep actual spending at 0, while recording itinerary estimates
+  if (safeBudget === 0) {
+    return [
+      {
+        id: `exp-${ts}-1`,
+        tripId,
+        category: 'accommodation',
+        description: accomLabel,
+        estimatedAmount: 0,
+        actualAmount: 0,
+        currency,
+        expenseDate: startDate,
+      },
+      {
+        id: `exp-${ts}-2`,
+        tripId,
+        category: 'transport',
+        description: transportLabel,
+        estimatedAmount: 0,
+        actualAmount: 0,
+        currency,
+        expenseDate: startDate,
+      },
+      {
+        id: `exp-${ts}-3`,
+        tripId,
+        category: 'food',
+        description: foodLabel,
+        estimatedAmount: Math.round(itinerarySums.food),
+        actualAmount: 0,
+        currency,
+        expenseDate: startDate,
+      },
+      {
+        id: `exp-${ts}-4`,
+        tripId,
+        category: 'attractions',
+        description: 'Sightseeing, Entry Tickets & Experiences',
+        estimatedAmount: Math.round(itinerarySums.attractions),
+        actualAmount: 0,
+        currency,
+        expenseDate: startDate,
+      },
+    ];
+  }
+
+  // Target ~95% allocation across all 6 categories, leaving a ~5% reserve surplus
+  const targetTotal = Math.round(safeBudget * 0.95);
+
+  const rawAllocation: Record<ExpenseCategory, number> = {
+    accommodation: Math.round(safeBudget * 0.35),
+    food:
+      itinerarySums.food >= safeBudget * 0.12 && itinerarySums.food <= safeBudget * 0.3
+        ? Math.round(itinerarySums.food)
+        : Math.round(safeBudget * 0.22),
+    transport: Math.round(safeBudget * 0.15),
+    attractions:
+      itinerarySums.attractions >= safeBudget * 0.06 && itinerarySums.attractions <= safeBudget * 0.22
+        ? Math.round(itinerarySums.attractions)
+        : Math.round(safeBudget * 0.13),
+    shopping:
+      itinerarySums.shopping >= safeBudget * 0.03 && itinerarySums.shopping <= safeBudget * 0.12
+        ? Math.round(itinerarySums.shopping)
+        : Math.round(safeBudget * 0.06),
+    other: Math.round(safeBudget * 0.04),
+  };
+
+  // Scale down proportionally only if custom itinerary sums push total over targetTotal
+  const rawSum = Object.values(rawAllocation).reduce((a, b) => a + b, 0);
+  const scale = rawSum > targetTotal && rawSum > 0 ? targetTotal / rawSum : 1;
+
+  const alloc = (cat: ExpenseCategory) => Math.max(1, Math.round(rawAllocation[cat] * scale));
+
+  const accomAmt = alloc('accommodation');
+  const transportAmt = alloc('transport');
+  const foodAmt = alloc('food');
+  const attractionsAmt = alloc('attractions');
+  const shoppingAmt = alloc('shopping');
+  const otherAmt = alloc('other');
+
+  return [
+    {
+      id: `exp-${ts}-1`,
+      tripId,
+      category: 'accommodation',
+      description: accomLabel,
+      estimatedAmount: accomAmt,
+      actualAmount: accomAmt,
+      currency,
+      expenseDate: startDate,
+    },
+    {
+      id: `exp-${ts}-2`,
+      tripId,
+      category: 'food',
+      description: foodLabel,
+      estimatedAmount: foodAmt,
+      actualAmount: foodAmt,
+      currency,
+      expenseDate: startDate,
+    },
+    {
+      id: `exp-${ts}-3`,
+      tripId,
+      category: 'transport',
+      description: transportLabel,
+      estimatedAmount: transportAmt,
+      actualAmount: transportAmt,
+      currency,
+      expenseDate: startDate,
+    },
+    {
+      id: `exp-${ts}-4`,
+      tripId,
+      category: 'attractions',
+      description: 'Sightseeing, Entry Tickets & Experiences',
+      estimatedAmount: attractionsAmt,
+      actualAmount: attractionsAmt,
+      currency,
+      expenseDate: startDate,
+    },
+    {
+      id: `exp-${ts}-5`,
+      tripId,
+      category: 'shopping',
+      description: 'Local Markets, Crafts & Souvenirs',
+      estimatedAmount: shoppingAmt,
+      actualAmount: shoppingAmt,
+      currency,
+      expenseDate: startDate,
+    },
+    {
+      id: `exp-${ts}-6`,
+      tripId,
+      category: 'other',
+      description: 'Tips, Permits & Miscellaneous',
+      estimatedAmount: otherAmt,
+      actualAmount: otherAmt,
+      currency,
+      expenseDate: startDate,
+    },
+  ];
+}
+
+/**
+ * Hydrates legacy trips that were generated with only accommodation & transport expenses
+ * (leaving food, attractions, shopping, and other at 0) by allocating the remaining budget
+ * across the missing categories without modifying existing user expenses.
+ */
+export function hydrateIncompleteTripExpenses(trip: Trip): Expense[] {
+  const existing = Array.isArray(trip.expenses) ? trip.expenses : [];
+  const budget = Math.max(0, Number(trip.budgetAmount) || 0);
+  if (budget <= 0) return existing;
+
+  const hasFood = existing.some(e => e.category === 'food' && (e.actualAmount > 0 || e.estimatedAmount > 0));
+  const hasAttractions = existing.some(e => e.category === 'attractions' && (e.actualAmount > 0 || e.estimatedAmount > 0));
+
+  // Only hydrate legacy wizard-generated trips that are missing both food and attractions
+  if (hasFood || hasAttractions || existing.length > 2) {
+    return existing;
+  }
+
+  const existingActualTotal = existing.reduce((sum, e) => sum + (Number(e.actualAmount) || 0), 0);
+  const remaining = Math.max(0, budget - existingActualTotal);
+  if (remaining <= 0) return existing;
+
+  const foodLabel =
+    trip.dietaryPreference === 'pure_veg'
+      ? 'Pure Vegetarian Dining, Cafes & Meals'
+      : trip.dietaryPreference === 'vegan'
+        ? 'Plant-Based Dining, Cafes & Meals'
+        : trip.dietaryPreference === 'halal'
+          ? 'Halal Dining, Cafes & Meals'
+          : 'Local Dining, Restaurants & Meals';
+
+  const date = trip.startDate || new Date().toISOString().split('T')[0];
+  const curr = trip.currency || 'INR';
+
+  // Split remaining budget realistically while keeping a ~5% reserve buffer
+  const foodAmt = Math.round(remaining * 0.5);
+  const attractionsAmt = Math.round(remaining * 0.28);
+  const shoppingAmt = Math.round(remaining * 0.11);
+  const otherAmt = Math.round(remaining * 0.06);
+
+  const rawAdditions: Expense[] = [
+    {
+      id: `exp-${trip.id}-food`,
+      tripId: trip.id,
+      category: 'food',
+      description: foodLabel,
+      estimatedAmount: foodAmt,
+      actualAmount: foodAmt,
+      currency: curr,
+      expenseDate: date,
+    },
+    {
+      id: `exp-${trip.id}-attractions`,
+      tripId: trip.id,
+      category: 'attractions',
+      description: 'Sightseeing, Entry Tickets & Experiences',
+      estimatedAmount: attractionsAmt,
+      actualAmount: attractionsAmt,
+      currency: curr,
+      expenseDate: date,
+    },
+    {
+      id: `exp-${trip.id}-shopping`,
+      tripId: trip.id,
+      category: 'shopping',
+      description: 'Local Markets, Crafts & Souvenirs',
+      estimatedAmount: shoppingAmt,
+      actualAmount: shoppingAmt,
+      currency: curr,
+      expenseDate: date,
+    },
+    {
+      id: `exp-${trip.id}-other`,
+      tripId: trip.id,
+      category: 'other',
+      description: 'Tips, Permits & Miscellaneous',
+      estimatedAmount: otherAmt,
+      actualAmount: otherAmt,
+      currency: curr,
+      expenseDate: date,
+    },
+  ];
+  const additions = rawAdditions.filter(item => item.actualAmount > 0);
+
+  return [...existing, ...additions];
+}
 
 /**
  * Calculates total planned estimated costs vs actual recorded expenses
  */
 export function calculateBudgetSummary(budgetAmount: number, expenses: Expense[], itineraryDays: Trip['itinerary'] = []) {
-  // Estimated from itinerary activities if not in expense list
-  let itineraryEstimatedTotal = 0;
-  for (const day of itineraryDays) {
-    for (const act of day.activities) {
-      itineraryEstimatedTotal += act.estimatedCost || 0;
-    }
-  }
+  const itineraryByCategory = sumItineraryCostsByCategory(itineraryDays);
+  const itineraryEstimatedTotal = Object.values(itineraryByCategory).reduce((sum, val) => sum + val, 0);
 
   const recordedEstimatedTotal = expenses.reduce((sum, exp) => sum + (exp.estimatedAmount || 0), 0);
   const recordedActualTotal = expenses.reduce((sum, exp) => sum + (exp.actualAmount || 0), 0);
@@ -43,10 +362,17 @@ export function calculateBudgetSummary(budgetAmount: number, expenses: Expense[]
 
   for (const exp of expenses) {
     if (categoryBreakdown[exp.category]) {
-      categoryBreakdown[exp.category].estimated += exp.estimatedAmount;
-      categoryBreakdown[exp.category].actual += exp.actualAmount;
+      categoryBreakdown[exp.category].estimated += exp.estimatedAmount || 0;
+      categoryBreakdown[exp.category].actual += exp.actualAmount || 0;
     }
   }
+
+  // Fill in itinerary-planned estimates for categories without recorded expense estimates yet
+  (Object.keys(categoryBreakdown) as ExpenseCategory[]).forEach(cat => {
+    if (categoryBreakdown[cat].estimated === 0 && itineraryByCategory[cat] > 0) {
+      categoryBreakdown[cat].estimated = Math.round(itineraryByCategory[cat]);
+    }
+  });
 
   return {
     budgetAmount,
@@ -1019,6 +1345,80 @@ export function parseShareIdFromUrl(pathname: string, search: string): string | 
   }
   return null;
 }
+
+/**
+ * Provides default 3 free route options for trips that do not yet have routeOptions attached.
+ */
+export function buildDefaultRouteOptionsForTrip(
+  origin: string,
+  destination: string,
+  durationDays: number = 3
+): RouteOption[] {
+  const origName = origin || 'Origin';
+  const destName = destination || 'Destination';
+  const days = Math.max(1, durationDays);
+
+  return [
+    {
+      id: 'route-opt-scenic-halt',
+      title: `Option 1: Scenic Waypoint Halt Route (${origName} to ${destName})`,
+      routePath: `${origName} ➔ Scenic Mid-Route Waypoint (1-Day Halt) ➔ ${destName}`,
+      distanceKm: Math.round(180 + days * 45),
+      drivingDuration: `${Math.round(4 + days * 0.5)}h driving time (with curated midway halt)`,
+      haltSpot: `Scenic Countryside & Cultural Waypoint en route to ${destName}`,
+      description: `Includes a dedicated stopover between ${origName} and ${destName} exploring local country markets, scenic viewpoints, and main landmarks before arriving.`,
+      highlights: ['Scenic Highway Overlooks', 'Midway Cultural Town Halt', 'Main Tourist Attractions'],
+      badge: 'Midway Halt Route (Recommended)',
+      isSelected: true,
+    },
+    {
+      id: 'route-opt-direct-express',
+      title: `Option 2: Direct Express Corridor (${origName} to ${destName})`,
+      routePath: `${origName} ➔ Express Highway Corridor ➔ ${destName}`,
+      distanceKm: Math.round(150 + days * 35),
+      drivingDuration: `${Math.round(3 + days * 0.4)}h direct driving transit`,
+      haltSpot: 'Expressway Food Plaza & Coffee Break',
+      description: `Fastest direct corridor minimizing road detours to give you maximum time exploring detailed schedules, curated hotels, dining, and complete budgeting at ${destName}.`,
+      highlights: ['Direct Highway Corridor', 'Curated Hotels & Dining', 'Complete Trip Budget'],
+      badge: 'Fastest Direct Route',
+      isSelected: false,
+    },
+    {
+      id: 'route-opt-heritage-detour',
+      title: `Option 3: Historic & Sacred Heritage Detour (${origName} to ${destName})`,
+      routePath: `${origName} ➔ Ancient Fort & Shrine Waypoint ➔ ${destName}`,
+      distanceKm: Math.round(195 + days * 48),
+      drivingDuration: `${Math.round(4.5 + days * 0.5)}h drive with heritage stop`,
+      haltSpot: 'Historic Monument & Ancient Shrine',
+      description: `Follows a historic trade route with excursions to ancient monuments, sacred temples, heritage stays, and curated cultural experiences at ${destName}.`,
+      highlights: ['Ancient Monuments', 'Sacred Temple & Shrine Darshan', 'Heritage Stays'],
+      badge: 'Heritage & Pilgrimage Choice',
+      isSelected: false,
+    },
+  ];
+}
+
+/**
+ * Guarantees every trip always has all 3 free route selection options,
+ * preserving AI-generated options and filling missing slots from defaults.
+ */
+export function ensureThreeRouteOptions(
+  existing: RouteOption[] | undefined | null,
+  origin: string,
+  destination: string,
+  durationDays: number = 3
+): RouteOption[] {
+  const defaults = buildDefaultRouteOptionsForTrip(origin, destination, durationDays);
+  if (!Array.isArray(existing) || existing.length === 0) {
+    return defaults;
+  }
+  const normalized = existing.slice(0, 3);
+  while (normalized.length < 3) {
+    normalized.push(defaults[normalized.length]);
+  }
+  return normalized;
+}
+
 
 
 

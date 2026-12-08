@@ -186,50 +186,6 @@
         }
       },
       "required": ["id", "tripId", "ownerId", "ownerDisplayName", "includeBudget", "revoked", "expiresInHours", "createdAt", "expiresAt", "updatedAt", "tripSnapshot"]
-    },
-    "PaymentRecord": {
-      "title": "PaymentRecord",
-      "description": "Razorpay and Free Plan transaction record linked to a user and trip",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "userId": { "type": "string", "maxLength": 128 },
-        "tripId": { "type": "string", "maxLength": 128 },
-        "tripTitle": { "type": "string", "maxLength": 200 },
-        "destination": { "type": "string", "maxLength": 150 },
-        "routeId": { "type": "string", "maxLength": 128 },
-        "routeTitle": { "type": "string", "maxLength": 200 },
-        "planId": { "type": "string", "enum": ["free", "standard", "premium"] },
-        "planName": { "type": "string", "maxLength": 80 },
-        "priceInr": { "type": "number" },
-        "amountPaise": { "type": "number" },
-        "currency": { "type": "string", "maxLength": 10 },
-        "razorpayOrderId": { "type": "string", "maxLength": 128 },
-        "razorpayPaymentId": { "type": "string", "maxLength": 128 },
-        "status": { "type": "string", "enum": ["pending", "successful", "failed", "refunded"] },
-        "accessStatus": { "type": "string", "enum": ["locked", "unlocked", "revoked"] },
-        "createdAt": { "type": "string", "maxLength": 50 },
-        "updatedAt": { "type": "string", "maxLength": 50 }
-      },
-      "required": ["id", "userId", "tripId", "tripTitle", "destination", "routeId", "routeTitle", "planId", "planName", "priceInr", "amountPaise", "currency", "razorpayOrderId", "razorpayPaymentId", "status", "accessStatus", "createdAt", "updatedAt"]
-    },
-    "TripEntitlement": {
-      "title": "TripEntitlement",
-      "description": "Server-verified trip plan unlock entitlement for a specific user and trip",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "userId": { "type": "string", "maxLength": 128 },
-        "tripId": { "type": "string", "maxLength": 128 },
-        "unlockedPlan": { "type": "string", "enum": ["free", "standard", "premium"] },
-        "selectedRouteId": { "type": "string", "maxLength": 128 },
-        "selectedRouteTitle": { "type": "string", "maxLength": 200 },
-        "paymentId": { "type": "string", "maxLength": 128 },
-        "accessStatus": { "type": "string", "enum": ["locked", "unlocked", "revoked"] },
-        "unlockedAt": { "type": "string", "maxLength": 50 },
-        "updatedAt": { "type": "string", "maxLength": 50 }
-      },
-      "required": ["id", "userId", "tripId", "unlockedPlan", "selectedRouteId", "selectedRouteTitle", "paymentId", "accessStatus", "unlockedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -244,14 +200,6 @@
     "/sharedItineraries/{shareId}": {
       "schema": "SharedItinerary",
       "description": "Temporary read-only itinerary share links with server-enforced expiration and revocation"
-    },
-    "/payments/{paymentId}": {
-      "schema": "PaymentRecord",
-      "description": "User payment history records (paid verification enforced strictly on backend; client writes restricted to ₹0 free selections)"
-    },
-    "/tripEntitlements/{entitlementId}": {
-      "schema": "TripEntitlement",
-      "description": "Server-verified trip plan unlock status readable only by owner or verified admin"
     }
   }
 }

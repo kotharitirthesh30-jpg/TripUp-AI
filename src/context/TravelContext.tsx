@@ -9,9 +9,10 @@ import {
   restoreTripVersion,
   swapTripDays,
   cleanMapsLocation,
+  ensureThreeRouteOptions,
+  hydrateIncompleteTripExpenses,
 } from '../lib/trip-logic';
 import { auth, loginWithGoogle, logoutUser, onAuthStateChanged, User } from '../lib/firebase';
-import { ensureThreeRouteOptions } from '../lib/payment-plans';
 
 interface TravelContextType {
   trips: Trip[];
@@ -328,6 +329,7 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // and sanitize any legacy placeholder addresses like 'Midway Highway Stop'
       return loaded.map(trip => ({
         ...trip,
+        expenses: hydrateIncompleteTripExpenses(trip),
         routeOptions: ensureThreeRouteOptions(
           trip.routeOptions,
           trip.origin,
@@ -574,6 +576,7 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const newId = `trip-${Date.now()}`;
     const newTrip: Trip = {
       ...tripData,
+      expenses: (tripData.expenses || []).map(exp => ({ ...exp, tripId: newId })),
       routeOptions: ensureThreeRouteOptions(
         tripData.routeOptions,
         tripData.origin,

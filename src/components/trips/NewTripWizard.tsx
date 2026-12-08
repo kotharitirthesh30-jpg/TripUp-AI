@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useTravel } from '../../context/TravelContext';
 import { TravelCategory, Trip, DietaryPreference } from '../../types/travel';
-import { SUPPORTED_CURRENCIES } from '../../lib/trip-logic';
+import { SUPPORTED_CURRENCIES, buildInitialTripExpenses } from '../../lib/trip-logic';
 import {
   MapPin,
   Calendar,
@@ -300,32 +300,16 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
         matchedDest?.imageUrl ||
         'https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=1200&auto=format&fit=crop';
 
-      // Build initial recorded budget expenses (adjusted if budget starts at 0)
-      const baseAccommodationCost = budgetAmount > 0 ? Math.round(budgetAmount * 0.45) : 0;
-      const baseTransportCost = budgetAmount > 0 ? Math.round(budgetAmount * 0.15) : 0;
-
-      const expenses = [
-        {
-          id: `exp-${Date.now()}-1`,
-          tripId: '',
-          category: 'accommodation' as const,
-          description: `${accommodationPref} Booking`,
-          estimatedAmount: baseAccommodationCost,
-          actualAmount: baseAccommodationCost,
-          currency,
-          expenseDate: startDate,
-        },
-        {
-          id: `exp-${Date.now()}-2`,
-          tripId: '',
-          category: 'transport' as const,
-          description: transportPrefs.includes('private_car') ? 'Private Car / Fuel & Tolls' : 'Transit & Passes',
-          estimatedAmount: baseTransportCost,
-          actualAmount: baseTransportCost,
-          currency,
-          expenseDate: startDate,
-        },
-      ];
+      // Build balanced initial budget expenses across all categories (accommodation, food, transport, attractions, shopping, other)
+      const expenses = buildInitialTripExpenses({
+        budgetAmount,
+        currency,
+        startDate,
+        itinerary: genData.days || [],
+        accommodationPreference: accommodationPref,
+        transportPreferences: transportPrefs,
+        dietaryPreference,
+      });
 
       const newTrip = createTrip({
         userId: 'usr-101',
