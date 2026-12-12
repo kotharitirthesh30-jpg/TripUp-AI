@@ -1347,7 +1347,62 @@ function generateUniversalDestinationItinerary(
     const dayNumber = i + 1;
     const activities: Activity[] = [];
 
-    if (dayNumber === 1) {
+    if (dayNumber === 1 && destLower.includes('kyoto')) {
+      activities.push(
+        {
+          id: `act-1-1`,
+          title: 'Kyoto Station & Higashi Hongan-ji Temple Heritage Arrival',
+          description: `Arrive in Kyoto from ${origName} and begin with the monumental wooden halls of Higashi Hongan-ji just north of Kyoto Station.`,
+          address: '754 Tokiwacho, Shimogyo Ward, Kyoto, 600-8505, Japan',
+          latitude: 34.9914,
+          longitude: 135.7586,
+          startTime: '09:30',
+          endTime: '12:00',
+          durationMinutes: 150,
+          estimatedCost: Math.round(input.budgetAmount > 0 ? (input.budgetAmount * 0.04) : 25),
+          currency: input.currency,
+          category: 'heritage',
+          sortOrder: 0,
+          verificationStatus: 'verified',
+        },
+        {
+          id: `act-1-2`,
+          title: 'Nishiki Market Culinary Arcade & Central Kyoto Stroll',
+          description: 'Explore Kyoto’s five-block historic culinary market known as Kyoto’s Kitchen with seasonal produce, matcha sweets, and artisan knives.',
+          address: '609 Nishidaimonjicho, Nakagyo Ward, Kyoto, 604-8054, Japan',
+          latitude: 35.0050,
+          longitude: 135.7649,
+          startTime: '13:30',
+          endTime: '16:30',
+          durationMinutes: 180,
+          estimatedCost: Math.round(input.budgetAmount > 0 ? (input.budgetAmount * 0.05 / durationDays) : 35),
+          currency: input.currency,
+          category: 'food',
+          sortOrder: 1,
+          verificationStatus: 'verified',
+        },
+        {
+          id: `act-1-3`,
+          title: isPureVeg
+            ? 'Pontocho Alley Shojin Ryori Pure Veg Welcome Dinner'
+            : 'Pontocho Alley Riverside Welcome Dinner along the Kamo River',
+          description: isPureVeg
+            ? 'Enjoy traditional Buddhist shojin ryori seasonal tofu and vegetable cuisine in lantern-lit Pontocho Alley overlooking the Kamo River.'
+            : 'Dine in Kyoto’s iconic lantern-lit Pontocho Alley overlooking the Kamo River with authentic Kyoto obanzai specialties.',
+          address: 'Pontocho Alley, Nakagyo Ward, Kyoto, 604-8015, Japan',
+          latitude: 35.0063,
+          longitude: 135.7711,
+          startTime: '18:00',
+          endTime: '20:30',
+          durationMinutes: 150,
+          estimatedCost: Math.round(input.budgetAmount > 0 ? (input.budgetAmount * 0.07 / durationDays) : 55),
+          currency: input.currency,
+          category: 'food',
+          sortOrder: 2,
+          verificationStatus: 'verified',
+        }
+      );
+    } else if (dayNumber === 1) {
       activities.push({
         id: `act-${dayNumber}-1`,
         title: `Departure from ${origName} & Scenic Waypoint Arrival`,
@@ -1462,12 +1517,18 @@ function generateUniversalDestinationItinerary(
         morningTitle: string;
         morningDesc: string;
         morningAddr: string;
+        morningLat?: number;
+        morningLng?: number;
         afternoonTitle: string;
         afternoonDesc: string;
         afternoonAddr: string;
+        afternoonLat?: number;
+        afternoonLng?: number;
         eveningTitle: string;
         eveningDesc: string;
         eveningAddr: string;
+        eveningLat?: number;
+        eveningLng?: number;
         morningOptA: string;
         morningOptB: string;
         afternoonOptA: string;
@@ -1476,7 +1537,155 @@ function generateUniversalDestinationItinerary(
         eveningOptB: string;
       } | null = null;
 
-      if (destLower.includes('manali')) {
+      if (destLower.includes('kyoto')) {
+        const kyotoDays = [
+          {
+            summary: `Day ${dayNumber}: Kiyomizu-dera wooden terrace, Sannenzaka historic lanes & Gion Hanamikoji`,
+            morningTitle: 'Kiyomizu-dera Temple & Wooden Stage Overlooking Kyoto',
+            morningDesc: 'Visit the UNESCO hilltop temple famed for its cantilevered wooden stage and Otowa Waterfall.',
+            morningAddr: '1-294 Kiyomizu, Higashiyama Ward, Kyoto, 605-0862, Japan',
+            morningLat: 34.9949,
+            morningLng: 135.7850,
+            afternoonTitle: 'Yasaka Shrine & Sannenzaka–Ninenzaka Preserved Lanes',
+            afternoonDesc: 'Walk downhill through stone-paved Higashiyama wooden townhouse lanes to vermilion Yasaka Shrine.',
+            afternoonAddr: '625 Gionmachi Kitagawa, Higashiyama Ward, Kyoto, 605-0073, Japan',
+            afternoonLat: 35.0037,
+            afternoonLng: 135.7786,
+            eveningTitle: 'Gion Hanamikoji Street & Shirakawa Canal Evening Walk',
+            eveningDesc: 'Experience historic ochaya teahouse facades along Hanamikoji Dori and willow-lined Shirakawa Canal.',
+            eveningAddr: 'Hanamikoji Dori, Gion, Higashiyama Ward, Kyoto, 605-0074, Japan',
+            eveningLat: 35.0028,
+            eveningLng: 135.7751,
+            morningOptA: 'Option A: Kiyomizu-dera Main Hall & Otowa Waterfall',
+            morningOptB: 'Option B: Kodai-ji Zen Bamboo Gardens & Tea Pavilion',
+            afternoonOptA: 'Option A: Yasaka Shrine & Maruyama Park Stroll',
+            afternoonOptB: 'Option B: Kennin-ji Oldest Zen Temple Twin Dragons Hall',
+            eveningOptA: 'Option A: Hanamikoji Gion Lantern Walk & Tea Tasting',
+            eveningOptB: 'Option B: Gion Corner Traditional Cultural Showcase',
+          },
+          {
+            summary: `Day ${dayNumber}: Fushimi Inari thousand torii gates, Tofuku-ji Zen gardens & Kyoto Tower`,
+            morningTitle: 'Fushimi Inari Taisha Shrine & Senbon Torii Mountain Trail',
+            morningDesc: 'Walk beneath thousands of vermilion torii gates winding through cedar forests up Mount Inari.',
+            morningAddr: '68 Fukakusa Yabunouchicho, Fushimi Ward, Kyoto, 612-0882, Japan',
+            morningLat: 34.9671,
+            morningLng: 135.7727,
+            afternoonTitle: 'Tofuku-ji Temple Tsutenkyo Bridge & Hojo Zen Gardens',
+            afternoonDesc: 'Admire the sweeping wooden Tsutenkyo Bridge over maple valleys and modernist checkered moss gardens.',
+            afternoonAddr: '15-778 Honmachi, Higashiyama Ward, Kyoto, 605-0981, Japan',
+            afternoonLat: 34.9762,
+            morningOptA: 'Option A: Fushimi Inari Yotsutsuji Summit Overlook Trail',
+            morningOptB: 'Option B: Fushimi Sake District & Canal Boat Walk',
+            afternoonLng: 135.7736,
+            afternoonOptA: 'Option A: Tofuku-ji Hojo Rock & Moss Gardens',
+            afternoonOptB: 'Option B: Sanjusangendo Hall of 1,001 Golden Kannon Statues',
+            eveningTitle: 'Sanjusangendo Temple & Kyoto Tower Panoramic Skyline',
+            eveningDesc: 'Visit the 120-meter wooden hall of Sanjusangendo before taking in night views from Kyoto Tower.',
+            eveningAddr: '721-1 Higashishiokojicho, Shimogyo Ward, Kyoto, 600-8216, Japan',
+            eveningLat: 34.9875,
+            eveningLng: 135.7593,
+            eveningOptA: 'Option A: Kyoto Tower 360-Degree Observatory Deck',
+            eveningOptB: 'Option B: Kyoto Station Skyway & Ramen Koji Dining',
+          },
+          {
+            summary: `Day ${dayNumber}: Arashiyama Bamboo Grove, Tenryu-ji Garden & Golden Pavilion (Kinkaku-ji)`,
+            morningTitle: 'Arashiyama Bamboo Grove & Togetsukyo River Bridge',
+            morningDesc: 'Stroll through towering emerald bamboo stalks early in the morning before crossing iconic Togetsukyo Bridge.',
+            morningAddr: 'Sagaogurayama Tabuchiyamacho, Ukyo Ward, Kyoto, 616-8394, Japan',
+            morningLat: 35.0168,
+            morningLng: 135.6713,
+            afternoonTitle: 'Tenryu-ji UNESCO Zen Temple & Sogenchi Pond Garden',
+            afternoonDesc: 'Explore 14th-century Sogenchi Landscape Garden framed by the Arashiyama mountains.',
+            afternoonAddr: '68 Sagatenryuji Susukinobabacho, Ukyo Ward, Kyoto, 616-8385, Japan',
+            afternoonLat: 35.0157,
+            afternoonLng: 135.6738,
+            eveningTitle: 'Kinkaku-ji (Golden Pavilion) & Ryoan-ji Rock Garden',
+            eveningDesc: 'Marvel at the gold-leaf pavilion shimmering over Kyoko-chi Mirror Pond in northern Kyoto.',
+            eveningAddr: '1 Kinkakujicho, Kita Ward, Kyoto, 603-8361, Japan',
+            eveningLat: 35.0394,
+            eveningLng: 135.7292,
+            morningOptA: 'Option A: Arashiyama Bamboo Grove & Okochi Sanso Villa',
+            morningOptB: 'Option B: Hozugawa River Scenic Boat Ride',
+            afternoonOptA: 'Option A: Tenryu-ji Temple & Arashiyama Monkey Park',
+            afternoonOptB: 'Option B: Gio-ji Moss Temple Hidden Forest Walk',
+            eveningOptA: 'Option A: Kinkaku-ji Golden Pavilion Late Afternoon Light',
+            eveningOptB: 'Option B: Ryoan-ji Zen Rock Garden Contemplation',
+          },
+          {
+            summary: `Day ${dayNumber}: Nijo Castle nightingale floors, Kyoto Imperial Palace & Kamogawa Delta`,
+            morningTitle: 'Nijo Castle (Ninomaru Palace) & Seiryu-en Garden',
+            morningDesc: 'Walk across the famous chirping nightingale floors and painted sliding screens of the Tokugawa shogunate castle.',
+            morningAddr: '541 Nijojocho, Nakagyo Ward, Kyoto, 604-8301, Japan',
+            morningLat: 35.0142,
+            morningLng: 135.7482,
+            afternoonTitle: 'Kyoto Imperial Palace & Kyoto Gyoen National Garden',
+            afternoonDesc: 'Explore the expansive pine-lined grounds and stately hinoki-bark pavilions of the former Imperial residence.',
+            afternoonAddr: '3 Kyotogyoen, Kamigyo Ward, Kyoto, 602-0881, Japan',
+            afternoonLat: 35.0254,
+            afternoonLng: 135.7621,
+            eveningTitle: 'Shimogamo Shrine Tadasu Forest & Kamogawa River Delta',
+            eveningDesc: 'Wander through ancient Tadasu-no-Mori primeval forest to UNESCO Shimogamo Shrine and the stepping-stone river delta.',
+            eveningAddr: '59 Shimogamo Izumikawacho, Sakyo Ward, Kyoto, 606-0807, Japan',
+            eveningLat: 35.0390,
+            eveningLng: 135.7730,
+            morningOptA: 'Option A: Nijo Castle Ninomaru Palace Guided Audio Tour',
+            morningOptB: 'Option B: Kyoto International Manga Museum Visit',
+            afternoonOptA: 'Option A: Kyoto Imperial Palace & Tea House Pavilion',
+            afternoonOptB: 'Option B: Nishijin Textile Center Kimono Weaving Atelier',
+            eveningOptA: 'Option A: Shimogamo Shrine & Kamogawa Stepping Stones Sunset',
+            eveningOptB: 'Option B: Demachiyanagi Riverside Cafe & Local Sweets',
+          },
+          {
+            summary: `Day ${dayNumber}: Ginkaku-ji Silver Pavilion, Philosopher’s Path canal & Nanzen-ji Aqueduct`,
+            morningTitle: 'Ginkaku-ji (Silver Pavilion) & Sea of Silver Sand Garden',
+            morningDesc: 'Admire the understated wabi-sabi elegance of Higashiyama culture, raked white sand cones, and mossy hillside trails.',
+            morningAddr: '2 Ginkakujicho, Sakyo Ward, Kyoto, 606-8402, Japan',
+            morningLat: 35.0270,
+            morningLng: 135.7982,
+            afternoonTitle: 'Philosopher’s Path Canal Walk & Eikan-do Zen Temple',
+            afternoonDesc: 'Follow the serene cherry-tree-lined stone canal linking Ginkaku-ji with hillside shrines and artisan cafes.',
+            afternoonAddr: 'Tetsugaku no Michi, Sakyo Ward, Kyoto, 606-8406, Japan',
+            afternoonLat: 35.0214,
+            afternoonLng: 135.7955,
+            eveningTitle: 'Nanzen-ji Temple Brick Aqueduct & Heian Shrine Torii',
+            eveningDesc: 'Walk beneath Nanzen-ji’s monumental Sanmon gate and Meiji-era Suirokaku brick aqueduct before visiting Heian Shrine.',
+            eveningAddr: '86 Nanzenji Fukuchicho, Sakyo Ward, Kyoto, 606-8435, Japan',
+            eveningLat: 35.0112,
+            eveningLng: 135.7936,
+            morningOptA: 'Option A: Ginkaku-ji Garden Overlook & Matcha Pause',
+            morningOptB: 'Option B: Honen-in Moss Gate Quiet Morning Visit',
+            afternoonOptA: 'Option A: Philosopher’s Path Artisan Ceramic Galleries',
+            afternoonOptB: 'Option B: Eikan-do Pagoda & Pond Garden Walk',
+            eveningOptA: 'Option A: Nanzen-ji Aqueduct & Traditional Yudofu Tofu Dinner',
+            eveningOptB: 'Option B: Heian Shrine Okazaki Park Evening Promenade',
+          },
+          {
+            summary: `Day ${dayNumber}: Uji Byodo-in Phoenix Hall, Uji Matcha Tea Street & Daigo-ji Pagoda`,
+            morningTitle: 'Byodo-in UNESCO Phoenix Hall in Historic Uji',
+            morningDesc: 'Explore the 11th-century Phoenix Hall featured on the 10-yen coin, mirrored in its tranquil lotus pond.',
+            morningAddr: 'Renge-116 Uji, Kyoto 611-0021, Japan',
+            morningLat: 34.8893,
+            morningLng: 135.8077,
+            afternoonTitle: 'Byodo-in Omotesando Matcha Street & Uji River Bridge',
+            afternoonDesc: 'Experience an authentic ceremonial stone-ground Uji matcha tasting at centuries-old teahouses along the Uji River.',
+            afternoonAddr: 'Uji Renge, Uji, Kyoto 611-0021, Japan',
+            afternoonLat: 34.8920,
+            afternoonLng: 135.8065,
+            eveningTitle: 'Daigo-ji Five-Story Pagoda & Farewell Kyoto Kaiseki Dinner',
+            eveningDesc: 'Visit Kyoto’s oldest standing wooden five-story pagoda at Daigo-ji before a celebratory farewell dinner in downtown Kyoto.',
+            eveningAddr: '22 Daigohigashiojicho, Fushimi Ward, Kyoto, 601-1325, Japan',
+            eveningLat: 34.9510,
+            eveningLng: 135.8196,
+            morningOptA: 'Option A: Byodo-in Phoenix Hall & Hoshokan Museum',
+            morningOptB: 'Option B: Ujigami Shrine Oldest Standing Shinto Hall',
+            afternoonOptA: 'Option A: Nakamura Tokichi Ceremonial Matcha Tea Tasting',
+            afternoonOptB: 'Option B: Tale of Genji Museum & Uji River Island Walk',
+            eveningOptA: 'Option A: Daigo-ji Sanbo-in Landscape Garden',
+            eveningOptB: 'Option B: Farewell Kawaramachi Dinner & Souvenir Shopping',
+          },
+        ];
+        curatedDay = kyotoDays[dayOffset % kyotoDays.length];
+      } else if (destLower.includes('manali')) {
         const manaliDays = [
           {
             summary: `Day ${dayNumber}: Hadimba Devi cedar temple, Old Manali village cafes & Mall Road evening stroll`,
@@ -1605,6 +1814,9 @@ function generateUniversalDestinationItinerary(
           title: curatedDay.morningTitle,
           description: curatedDay.morningDesc,
           address: curatedDay.morningAddr,
+          ...(curatedDay.morningLat !== undefined && curatedDay.morningLng !== undefined
+            ? { latitude: curatedDay.morningLat, longitude: curatedDay.morningLng }
+            : {}),
           startTime: '09:00',
           endTime: '12:00',
           durationMinutes: 180,
@@ -1636,6 +1848,9 @@ function generateUniversalDestinationItinerary(
           title: curatedDay.afternoonTitle,
           description: curatedDay.afternoonDesc,
           address: curatedDay.afternoonAddr,
+          ...(curatedDay.afternoonLat !== undefined && curatedDay.afternoonLng !== undefined
+            ? { latitude: curatedDay.afternoonLat, longitude: curatedDay.afternoonLng }
+            : {}),
           startTime: '13:30',
           endTime: '16:30',
           durationMinutes: 180,
@@ -1667,6 +1882,9 @@ function generateUniversalDestinationItinerary(
           title: curatedDay.eveningTitle,
           description: curatedDay.eveningDesc,
           address: curatedDay.eveningAddr,
+          ...(curatedDay.eveningLat !== undefined && curatedDay.eveningLng !== undefined
+            ? { latitude: curatedDay.eveningLat, longitude: curatedDay.eveningLng }
+            : {}),
           startTime: '17:30',
           endTime: '20:30',
           durationMinutes: 180,

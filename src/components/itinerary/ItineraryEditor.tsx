@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Trip, Activity, Expense, TravelCategory, ExpenseCategory, TripMember } from '../../types/travel';
 import { useTravel } from '../../context/TravelContext';
 import {
@@ -10,6 +10,19 @@ import {
   SUPPORTED_CURRENCIES,
   ensureThreeRouteOptions,
 } from '../../lib/trip-logic';
+import {
+  ComputedDayRoute,
+  TravelRouteMode,
+  TripRouteBreakdown,
+  buildSegmentKey,
+  computeDayTotalsFromLegs,
+  findLegForConsecutiveStops,
+  formatRouteDistance,
+  formatRouteDuration,
+  getTravelModeLabel,
+  isLegCalculated,
+  toGoogleMapsUrlTravelMode,
+} from '../../lib/route-map-logic';
 import { GroundingPanel } from '../grounding/GroundingPanel';
 import { TravelCopilotDrawer } from './TravelCopilotDrawer';
 import { TripVersionComparisonModal } from './TripVersionComparisonModal';
@@ -40,6 +53,8 @@ import {
   Globe,
   Car,
   Compass,
+  Crosshair,
+  Route,
   X,
 } from 'lucide-react';
 
@@ -71,9 +86,38 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
 
   const [activeTab, setActiveTab] = useState<'itinerary' | 'budget' | 'grounding' | 'map' | 'weather' | 'share'>('itinerary');
   const [selectedDayIndex, setSelectedDayIndex] = useState(0);
+  const [focusedActivityId, setFocusedActivityId] = useState<string | null>(null);
+  const [mapDayFilter, setMapDayFilter] = useState<string | 'all'>('all');
+  const [routeTravelMode, setRouteTravelMode] = useState<TravelRouteMode>('DRIVING');
+  const [selectedSegmentKey, setSelectedSegmentKey] = useState<string | null>(null);
+  const [verifiedRoutesByDay, setVerifiedRoutesByDay] = useState<Record<string, ComputedDayRoute>>({});
+  const [verifiedTripBreakdown, setVerifiedTripBreakdown] = useState<TripRouteBreakdown | null>(null);
+  const [showInlineMap, setShowInlineMap] = useState(true);
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
   const [isVersionModalOpen, setIsVersionModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+
+  const handleRoutesUpdated = useCallback(
+    (payload: {
+      routesByDay: Record<string, ComputedDayRoute>;
+      travelMode: TravelRouteMode;
+      tripBreakdown: TripRouteBreakdown;
+    }) => {
+      setVerifiedRoutesByDay(payload.routesByDay);
+      setVerifiedTripBreakdown(payload.tripBreakdown);
+    },
+    []
+  );
+
+  // Reset route selection state cleanly when switching to a different trip
+  useEffect(() => {
+    setSelectedDayIndex(0);
+    setMapDayFilter('all');
+    setSelectedSegmentKey(null);
+    setFocusedActivityId(null);
+    setVerifiedRoutesByDay({});
+    setVerifiedTripBreakdown(null);
+  }, [tripId]);
 
   // Edit Activity State
   const [editingActivity, setEditingActivity] = useState<Activity | null>(null);
@@ -182,6 +226,62 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
     newActivities[targetIdx] = temp;
 
     reorderActivities(trip.id, activeDay.id, newActivities);
+  };
+
+  const handleMapFocusActivity = (activityId: string, dayId: string) => {
+    setFocusedActivityId(activityId);
+    const dayIdx = trip.itinerary.findIndex(d => d.id === dayId);
+    if (dayIdx >= 0 && dayIdx !== selectedDayIndex) {
+      setSelectedDayIndex(dayIdx);
+    }
+    window.setTimeout(() => {
+      const cardEl = document.getElementById(`itinerary-activity-${activityId}`);
+      if (cardEl) {
+        cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 80);
+  };
+
+  const handleSelectActivityForMap = (activityId: string, dayId: string) => {
+    setFocusedActivityId(activityId);
+    setSelectedSegmentKey(null);
+    setMapDayFilter(dayId);
+    setShowInlineMap(true);
+    window.setTimeout(() => {
+      const mapEl = document.getElementById('inline-route-map-section');
+      if (mapEl) {
+        mapEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 60);
+  };
+
+  const handleHighlightSegmentOnMap = (segKey: string, dayId: string) => {
+    setSelectedSegmentKey(prev => (prev === segKey ? null : segKey));
+    setFocusedActivityId(null);
+    setMapDayFilter(dayId);
+    setShowInlineMap(true);
+    window.setTimeout(() => {
+      const mapEl = document.getElementById('inline-route-map-section');
+      if (mapEl) {
+        mapEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 60);
+  };
+
+  const handleApplyOptimizedOrder = (dayId: string, reorderedActivities: Activity[]) => {
+    reorderActivities(trip.id, dayId, reorderedActivities);
+  };
+
+  const handleCoordinatesResolved = (
+    dayId: string,
+    activityId: string,
+    coords: { lat: number; lng: number; formattedAddress?: string; placeId?: string }
+  ) => {
+    updateActivity(trip.id, dayId, activityId, {
+      latitude: coords.lat,
+      longitude: coords.lng,
+      ...(coords.placeId ? { placeId: coords.placeId } : {}),
+    });
   };
 
   const handleAddExpenseSubmit = (e: React.FormEvent) => {
@@ -327,7 +427,14 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
               { id: 'itinerary', label: 'Daily Timeline & Schedule' },
               { id: 'grounding', label: 'Google Maps & Search Grounding' },
               { id: 'budget', label: `Budget & Expenses (${formatCurrency(budgetSummary.recordedActualTotal, trip.currency)})` },
-              { id: 'map', label: 'Route & Map Stops' },
+              {
+                id: 'map',
+                label:
+                  verifiedTripBreakdown &&
+                  verifiedTripBreakdown.totalDistanceMeters !== null
+                    ? `Route & Map Stops (${formatRouteDistance(verifiedTripBreakdown.totalDistanceMeters)})`
+                    : 'Route & Map Stops',
+              },
               { id: 'weather', label: 'Weather Forecast' },
               { id: 'share', label: `Share & Companions (${trip.members.length})` },
             ] as const
@@ -458,31 +565,98 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
             </div>
           )}
 
+          {/* Inline Interactive Route Map synchronized with Daily Timeline */}
+          <div id="inline-route-map-section" className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#c6dad0]">
+                <Compass className="w-4 h-4 text-[#52b788]" />
+                <span>Interactive Trip Route Map</span>
+                <span className="text-[11px] font-normal text-[#809b8c]">
+                  Synced live with your itinerary stops & order
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('map')}
+                  className="text-[11px] font-semibold text-[#52b788] hover:underline cursor-pointer"
+                >
+                  Open Full Route View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowInlineMap(v => !v)}
+                  className="px-2.5 py-1 rounded-lg bg-[#16241d] hover:bg-[#1e3228] border border-[#2a4336] text-[11px] font-semibold text-[#bfd4c8] cursor-pointer"
+                >
+                  {showInlineMap ? 'Hide Map' : 'Show Map'}
+                </button>
+              </div>
+            </div>
+
+            {showInlineMap && (
+              <InteractiveRouteMap
+                trip={trip}
+                compact={true}
+                selectedDayId={mapDayFilter}
+                onSelectDayId={nextId => {
+                  setMapDayFilter(nextId);
+                  if (nextId !== 'all') {
+                    const idx = trip.itinerary.findIndex(d => d.id === nextId);
+                    if (idx >= 0) setSelectedDayIndex(idx);
+                  }
+                }}
+                focusedActivityId={focusedActivityId}
+                onFocusActivity={handleMapFocusActivity}
+                selectedSegmentKey={selectedSegmentKey}
+                onSelectSegmentKey={setSelectedSegmentKey}
+                travelMode={routeTravelMode}
+                onTravelModeChange={setRouteTravelMode}
+                onRoutesUpdated={handleRoutesUpdated}
+                onApplyOptimizedOrder={handleApplyOptimizedOrder}
+                onCoordinatesResolved={handleCoordinatesResolved}
+              />
+            )}
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
             {/* Day Selector Sidebar */}
             <div className="lg:col-span-1 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[#738e80] mb-2 px-1">
                 Itinerary Days ({trip.itinerary.length})
               </div>
-              {trip.itinerary.map((day, idx) => (
-                <button
-                  key={day.id}
-                  onClick={() => setSelectedDayIndex(idx)}
-                  className={`w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between ${
-                    selectedDayIndex === idx
-                      ? 'bg-[#213b2e] border-[#52b788] text-white shadow-md'
-                      : 'bg-[#14201a] border-[#2b4437] text-[#c0d1c7] hover:bg-[#1b2b23]'
-                  }`}
-                >
-                  <div>
-                    <div className="text-xs font-bold">Day {day.dayNumber}</div>
-                    <div className="text-[11px] text-[#93a89c]">{day.date}</div>
-                  </div>
-                  <div className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#182620] text-[#a9beb2]">
-                    {day.activities.length} stops
-                  </div>
-                </button>
-              ))}
+              {trip.itinerary.map((day, idx) => {
+                const daySum = verifiedTripBreakdown?.dailySummaries.find(
+                  d => d.dayId === day.id
+                );
+                return (
+                  <button
+                    key={day.id}
+                    onClick={() => {
+                      setSelectedDayIndex(idx);
+                      setMapDayFilter(day.id);
+                    }}
+                    className={`w-full p-3 rounded-xl border text-left transition-all flex items-center justify-between gap-2 ${
+                      selectedDayIndex === idx
+                        ? 'bg-[#213b2e] border-[#52b788] text-white shadow-md'
+                        : 'bg-[#14201a] border-[#2b4437] text-[#c0d1c7] hover:bg-[#1b2b23]'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-bold">Day {day.dayNumber}</div>
+                      <div className="text-[11px] text-[#93a89c]">{day.date}</div>
+                      {daySum && daySum.totalDistanceMeters !== null && (
+                        <div className="text-[10px] text-[#52b788] font-semibold mt-0.5">
+                          {formatRouteDistance(daySum.totalDistanceMeters)} ·{' '}
+                          {formatRouteDuration(daySum.totalDurationSeconds)}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#182620] text-[#a9beb2] shrink-0">
+                      {day.activities.length} stops
+                    </div>
+                  </button>
+                );
+              })}
 
               <button
                 onClick={() => setIsAddActivityOpen(true)}
@@ -494,35 +668,54 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
 
             {/* Activities Timeline */}
             <div className="lg:col-span-3 space-y-4">
-              {activeDay && (
+              {activeDay && (() => {
+                const activeDayRoute = verifiedRoutesByDay[activeDay.id];
+                const activeDayTotals = activeDayRoute?.legs?.length
+                  ? computeDayTotalsFromLegs(activeDayRoute.legs)
+                  : null;
+                return (
                 <>
                   {/* Day Summary Header */}
-                  <div className="p-4 bg-[#14201a] border border-[#2b4437] rounded-xl flex items-center justify-between">
+                  <div className="p-4 bg-[#14201a] border border-[#2b4437] rounded-xl flex items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-sm md:text-base font-bold text-white flex items-center gap-2">
+                      <h2 className="text-sm md:text-base font-bold text-white flex flex-wrap items-center gap-2">
                         <span>Day {activeDay.dayNumber}: {activeDay.date}</span>
                         <span className="text-xs font-normal text-[#8ca395]">— {activeDay.summary}</span>
                       </h2>
-                      {(activeDay.routeSegment || activeDay.haltNote) && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                          {activeDay.routeSegment && (
-                            <span className="px-2.5 py-0.5 rounded-md bg-[#192b21] border border-[#2d493a] text-[#82c8a0] font-mono flex items-center gap-1.5">
-                              <Car className="w-3.5 h-3.5 text-[#52b788]" />
-                              <span>{activeDay.routeSegment}</span>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        {activeDayRoute?.status === 'ready' &&
+                          activeDayTotals &&
+                          activeDayTotals.totalDistanceMeters !== null && (
+                            <span
+                              className="px-2.5 py-0.5 rounded-md bg-[#182c22] border border-[#52b788]/50 text-[#9de0bd] font-semibold flex items-center gap-1.5"
+                              data-testid="timeline-day-verified-route"
+                            >
+                              <Route className="w-3.5 h-3.5 text-[#52b788]" />
+                              <span>
+                                Verified Route:{' '}
+                                {formatRouteDistance(activeDayTotals.totalDistanceMeters)} ·{' '}
+                                {formatRouteDuration(activeDayTotals.totalDurationSeconds)}{' '}
+                                ({getTravelModeLabel(routeTravelMode)})
+                              </span>
                             </span>
                           )}
-                          {activeDay.haltNote && (
-                            <span className="px-2.5 py-0.5 rounded-md bg-[#2d2919] border border-[#524922] text-[#ffe082] font-medium flex items-center gap-1">
-                              <span>📍</span>
-                              <span>{activeDay.haltNote}</span>
-                            </span>
-                          )}
-                        </div>
-                      )}
+                        {activeDay.routeSegment && (
+                          <span className="px-2.5 py-0.5 rounded-md bg-[#192b21] border border-[#2d493a] text-[#82c8a0] font-mono flex items-center gap-1.5">
+                            <Car className="w-3.5 h-3.5 text-[#52b788]" />
+                            <span>{activeDay.routeSegment}</span>
+                          </span>
+                        )}
+                        {activeDay.haltNote && (
+                          <span className="px-2.5 py-0.5 rounded-md bg-[#2d2919] border border-[#524922] text-[#ffe082] font-medium flex items-center gap-1">
+                            <span>📍</span>
+                            <span>{activeDay.haltNote}</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <button
                       onClick={() => setIsAddActivityOpen(true)}
-                      className="flex items-center gap-1 px-3 py-1.5 bg-[#2e5d4b] hover:bg-[#3a735e] text-xs font-semibold rounded-lg text-white transition-colors"
+                      className="flex items-center gap-1 px-3 py-1.5 bg-[#2e5d4b] hover:bg-[#3a735e] text-xs font-semibold rounded-lg text-white transition-colors shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" /> Stop
                     </button>
@@ -538,17 +731,24 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
 
                 {/* Activity List */}
                 <div className="space-y-3 relative before:absolute before:left-5 before:top-4 before:bottom-4 before:w-0.5 before:bg-[#23382d]">
-                  {activeDay.activities.map((act, actIdx) => (
+                  {activeDay.activities.map((act, actIdx) => {
+                    const isFocusedOnMap = focusedActivityId === act.id;
+                    return (
+                    <React.Fragment key={act.id}>
                     <div
-                      key={act.id}
-                      className="relative pl-12 group bg-[#131e18] hover:bg-[#18261f] border border-[#25392e] rounded-xl p-4 transition-all"
+                      id={`itinerary-activity-${act.id}`}
+                      className={`relative pl-12 group rounded-xl p-4 transition-all border ${
+                        isFocusedOnMap
+                          ? 'bg-[#192d23] border-[#52b788] ring-2 ring-[#52b788]/40 shadow-lg'
+                          : 'bg-[#131e18] hover:bg-[#18261f] border-[#25392e]'
+                      }`}
                     >
                       {/* Timeline Dot Marker */}
                       <div className="absolute left-3.5 top-5 w-3.5 h-3.5 rounded-full bg-[#52b788] border-2 border-[#121c17] shadow" />
 
                       <div className="flex flex-col md:flex-row md:items-start justify-between gap-2">
                         <div className="space-y-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-bold text-[#52b788] flex items-center gap-1">
                               <Clock className="w-3 h-3" />
                               {act.startTime} – {act.endTime} ({act.durationMinutes}m)
@@ -561,15 +761,30 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
                                 <CheckCircle2 className="w-3 h-3" /> Verified Venue
                               </span>
                             )}
+                            {isFocusedOnMap && (
+                              <span className="text-[10px] px-2 py-0.5 rounded bg-[#52b788] text-[#0c1610] font-bold">
+                                Focused on Map
+                              </span>
+                            )}
                           </div>
                           <h3 className="text-sm font-bold text-white">{act.title}</h3>
                           <p className="text-xs text-[#9eb2a7] leading-relaxed">{act.description}</p>
-                          {act.address && (
-                            <div className="flex items-center gap-2 pt-1 text-[11px] text-[#718b7e]">
+                          <div className="flex flex-wrap items-center gap-2.5 pt-1 text-[11px] text-[#718b7e]">
+                            {act.address && (
                               <span className="flex items-center gap-1 truncate max-w-sm">
                                 <MapPin className="w-3 h-3 text-[#52b788] shrink-0" />
                                 <span className="truncate">{cleanMapsLocation(act.title, act.address, trip.destination)}</span>
                               </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleSelectActivityForMap(act.id, activeDay.id)}
+                              className="text-[#9de0bd] hover:text-white bg-[#1a2e24] hover:bg-[#234032] border border-[#2d4e3d] px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                            >
+                              <MapPin className="w-2.5 h-2.5 text-[#52b788]" />
+                              <span>Show on Map</span>
+                            </button>
+                            {act.address && (
                               <a
                                 href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
                                   cleanMapsLocation(act.title, act.address, trip.destination)
@@ -581,8 +796,8 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
                                 <span>Google Maps</span>
                                 <ExternalLink className="w-2.5 h-2.5" />
                               </a>
-                            </div>
-                          )}
+                            )}
+                          </div>
 
                           {/* Activity Alternative Options Switcher */}
                           {act.options && act.options.length > 1 && (
@@ -686,10 +901,113 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
                         </div>
                       </div>
                     </div>
-                  ))}
+
+                    {/* Inline Verified Route Segment Connector between consecutive activities */}
+                    {actIdx < activeDay.activities.length - 1 && (() => {
+                      const nextAct = activeDay.activities[actIdx + 1];
+                      const matchedLeg = findLegForConsecutiveStops(
+                        activeDayRoute,
+                        act.id,
+                        nextAct.id
+                      );
+                      const segKey = buildSegmentKey(activeDay.id, act.id, nextAct.id);
+                      const isSegSelected = selectedSegmentKey === segKey;
+                      const isLoadingRoute = activeDayRoute?.status === 'loading';
+                      const legReady = matchedLeg && isLegCalculated(matchedLeg);
+                      const fromQ =
+                        typeof act.latitude === 'number' && typeof act.longitude === 'number'
+                          ? `${act.latitude.toFixed(6)},${act.longitude.toFixed(6)}`
+                          : cleanMapsLocation(act.title, act.address, trip.destination);
+                      const toQ =
+                        typeof nextAct.latitude === 'number' && typeof nextAct.longitude === 'number'
+                          ? `${nextAct.latitude.toFixed(6)},${nextAct.longitude.toFixed(6)}`
+                          : cleanMapsLocation(nextAct.title, nextAct.address, trip.destination);
+                      const googleDirUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(
+                        fromQ
+                      )}&destination=${encodeURIComponent(
+                        toQ
+                      )}&travelmode=${toGoogleMapsUrlTravelMode(routeTravelMode)}`;
+
+                      return (
+                        <div
+                          key={`connector-${segKey}`}
+                          data-testid={`timeline-connector-${actIdx + 1}`}
+                          className={`ml-10 px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 transition-all ${
+                            isSegSelected
+                              ? 'bg-[#1f3328] border-[#ffd166] text-white'
+                              : 'bg-[#0f1814] border-[#21352b] text-[#9bb3a5]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-[#182a21] border border-[#2c4a3b] text-[10px] font-bold text-[#9de0bd]">
+                              Stop {actIdx + 1} → Stop {actIdx + 2}
+                            </span>
+                            {isLoadingRoute ? (
+                              <span className="text-[#8ad8b1]">Calculating real route...</span>
+                            ) : legReady ? (
+                              <>
+                                <span className="font-bold text-[#52b788] inline-flex items-center gap-1">
+                                  <Route className="w-3 h-3" />
+                                  {formatRouteDistance(matchedLeg.distanceMeters)}
+                                </span>
+                                <span>·</span>
+                                <span className="font-bold text-[#ffd166] inline-flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
+                                  {formatRouteDuration(matchedLeg.durationSeconds)}
+                                </span>
+                                <span>·</span>
+                                <span>{getTravelModeLabel(routeTravelMode)}</span>
+                              </>
+                            ) : matchedLeg && !legReady ? (
+                              <span className="text-[#ffb899] font-medium">
+                                Route unavailable ({getTravelModeLabel(routeTravelMode)})
+                              </span>
+                            ) : (
+                              <span className="text-[#7c9789]">
+                                Waiting for verified stop coordinates
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {matchedLeg && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleHighlightSegmentOnMap(segKey, activeDay.id)
+                                }
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                                  isSegSelected
+                                    ? 'bg-[#ffd166] border-[#ffd166] text-[#1a1405]'
+                                    : 'bg-[#172820] hover:bg-[#22392d] border-[#2d4a3b] text-[#cde3d7]'
+                                }`}
+                              >
+                                <Crosshair className="w-2.5 h-2.5" />
+                                <span>
+                                  {isSegSelected ? 'Highlighted' : 'Highlight on Map'}
+                                </span>
+                              </button>
+                            )}
+                            <a
+                              href={googleDirUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-semibold text-[#52b788] hover:underline flex items-center gap-0.5"
+                            >
+                              <span>Directions</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    </React.Fragment>
+                  );
+                  })}
                 </div>
               </>
-            )}
+                );
+              })()}
           </div>
         </div>
       </div>
@@ -869,7 +1187,32 @@ export const ItineraryEditor: React.FC<ItineraryEditorProps> = ({ tripId, onBack
       )}
 
       {/* TAB 3: ROUTE & MAP STOPS */}
-      {activeTab === 'map' && <InteractiveRouteMap trip={trip} />}
+      {activeTab === 'map' && (
+        <InteractiveRouteMap
+          trip={trip}
+          selectedDayId={mapDayFilter}
+          onSelectDayId={nextId => {
+            setMapDayFilter(nextId);
+            if (nextId !== 'all') {
+              const idx = trip.itinerary.findIndex(d => d.id === nextId);
+              if (idx >= 0) setSelectedDayIndex(idx);
+            }
+          }}
+          focusedActivityId={focusedActivityId}
+          onFocusActivity={(activityId, dayId) => {
+            setFocusedActivityId(activityId);
+            const dayIdx = trip.itinerary.findIndex(d => d.id === dayId);
+            if (dayIdx >= 0) setSelectedDayIndex(dayIdx);
+          }}
+          selectedSegmentKey={selectedSegmentKey}
+          onSelectSegmentKey={setSelectedSegmentKey}
+          travelMode={routeTravelMode}
+          onTravelModeChange={setRouteTravelMode}
+          onRoutesUpdated={handleRoutesUpdated}
+          onApplyOptimizedOrder={handleApplyOptimizedOrder}
+          onCoordinatesResolved={handleCoordinatesResolved}
+        />
+      )}
 
       {/* TAB 4: WEATHER FORECAST */}
       {activeTab === 'weather' && (

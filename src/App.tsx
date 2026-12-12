@@ -23,6 +23,13 @@ function AppContent() {
   const [activeShareId, setActiveShareId] = useState<string | null>(() =>
     parseShareIdFromUrl(window.location.pathname, window.location.search)
   );
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const handleQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
 
   // Prefilled parameters for NewTripWizard
   const [wizardPrefill, setWizardPrefill] = useState<{
@@ -124,6 +131,32 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-[#0c120f] text-[#f4efe6] flex flex-col justify-between selection:bg-[#2e5d4b] selection:text-white">
+      {mapsQuotaExceeded && (
+        <div
+          role="alert"
+          className="sticky top-0 z-50 bg-amber-500/95 text-[#1a1302] px-4 py-2 text-xs font-medium flex flex-wrap items-center justify-between gap-2 border-b border-amber-600 shadow-md"
+        >
+          <span>
+            Google Maps quota limit reached. Some map tiles or routes may not load until you configure your own API key.{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-bold"
+            >
+              Learn how to resolve quota errors
+            </a>
+          </span>
+          <button
+            type="button"
+            onClick={() => setMapsQuotaExceeded(false)}
+            className="px-2 py-0.5 rounded bg-black/15 hover:bg-black/25 text-[11px] font-bold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Top Navigation */}
       <Navbar
         currentView={activeShareId ? 'shared' : currentView}

@@ -805,6 +805,27 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 if (act.id !== activityId) return act;
                 const chosenOption = act.options?.find(o => o.id === optionId);
                 if (!chosenOption) return act;
+                const nextAddress = chosenOption.address || act.address;
+                const locationChanged =
+                  (chosenOption.address && chosenOption.address !== act.address) ||
+                  chosenOption.title !== act.title;
+                const nextLat =
+                  typeof chosenOption.latitude === 'number'
+                    ? chosenOption.latitude
+                    : locationChanged
+                    ? undefined
+                    : act.latitude;
+                const nextLng =
+                  typeof chosenOption.longitude === 'number'
+                    ? chosenOption.longitude
+                    : locationChanged
+                    ? undefined
+                    : act.longitude;
+                const nextPlaceId = chosenOption.placeId
+                  ? chosenOption.placeId
+                  : locationChanged
+                  ? undefined
+                  : act.placeId;
                 return {
                   ...act,
                   selectedOptionId: optionId,
@@ -812,7 +833,10 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   description: chosenOption.description,
                   category: chosenOption.category || act.category,
                   estimatedCost: chosenOption.estimatedCost !== undefined ? chosenOption.estimatedCost : act.estimatedCost,
-                  address: chosenOption.address || act.address,
+                  address: nextAddress,
+                  latitude: nextLat,
+                  longitude: nextLng,
+                  placeId: nextPlaceId,
                 };
               }),
             };
