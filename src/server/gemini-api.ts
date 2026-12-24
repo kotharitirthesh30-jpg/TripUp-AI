@@ -3,6 +3,7 @@ import { GenerationInput, GenerationResult } from '../lib/ai/itinerary-generator
 import { generateSmartItinerary } from '../lib/ai/itinerary-generator';
 import { Trip, CopilotResponse } from '../types/travel';
 import { generateSmartCopilotFallback, ensureThreeRouteOptions } from '../lib/trip-logic';
+import { ensureValidRouteOptionsForTrip } from '../lib/route-selection-engine';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const DEPRECATED_MODELS = new Set([
@@ -184,24 +185,37 @@ Return ONLY valid JSON matching this schema:
       throw new Error('Gemini response missing valid days array');
     }
 
+    const validated = ensureValidRouteOptionsForTrip(
+      parsed.routeOptions,
+      input.origin,
+      input.destination,
+      parsed.days.length,
+      'drive'
+    );
+
     return {
       title: parsed.title || `${input.destination} Journey`,
       summary: parsed.summary || `Personalized trip to ${input.destination}`,
       days: parsed.days,
-      routeOptions: ensureThreeRouteOptions(
-        parsed.routeOptions,
-        input.origin,
-        input.destination,
-        parsed.days.length
-      ),
+      routeOptions: validated.routeOptions,
+      routeValidation: validated.validation,
       source: 'gemini-ai',
       modelUsed: model,
     };
   } catch (error) {
     console.warn('Gemini generation fallback to smart-engine:', error);
     const fallback = generateSmartItinerary(input);
+    const validated = ensureValidRouteOptionsForTrip(
+      fallback.routeOptions,
+      input.origin,
+      input.destination,
+      fallback.days.length,
+      'drive'
+    );
     return {
       ...fallback,
+      routeOptions: validated.routeOptions,
+      routeValidation: validated.validation,
       source: 'smart-engine',
     };
   }

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { Trip, Destination, UserProfile, Expense, Activity, TripMemberRole, TripVersionSnapshot, TripMember } from '../types/travel';
 import { CURATED_DESTINATIONS } from '../data/curated-destinations';
 import {
@@ -9,10 +9,22 @@ import {
   restoreTripVersion,
   swapTripDays,
   cleanMapsLocation,
-  ensureThreeRouteOptions,
   hydrateIncompleteTripExpenses,
 } from '../lib/trip-logic';
+import {
+  createRouteSelectionGuard,
+  ensureValidRouteOptionsForTrip,
+  RouteRegenerationResult,
+} from '../lib/route-selection-engine';
 import { auth, loginWithGoogle, logoutUser, onAuthStateChanged, User } from '../lib/firebase';
+
+export interface RouteSelectionFeedback {
+  status: 'idle' | 'recalculating' | 'updated' | 'error';
+  pendingRouteId?: string;
+  message?: string;
+  error?: string;
+  updatedAt?: string;
+}
 
 interface TravelContextType {
   trips: Trip[];
@@ -40,7 +52,10 @@ interface TravelContextType {
   addActivity: (tripId: string, dayId: string, activity: Omit<Activity, 'id'>) => void;
   deleteActivity: (tripId: string, dayId: string, activityId: string) => void;
   reorderActivities: (tripId: string, dayId: string, newActivities: Activity[]) => void;
-  selectRouteOption: (tripId: string, routeOptionId: string) => void;
+  selectRouteOption: (tripId: string, routeOptionId: string) => Promise<void>;
+  validateTripRoutes: (tripId: string, requestedMode?: string) => Promise<void>;
+  routeSelectionStateByTrip: Record<string, RouteSelectionFeedback>;
+  clearRouteSelectionFeedback: (tripId: string) => void;
   selectActivityOption: (tripId: string, dayId: string, activityId: string, optionId: string) => void;
   createTripSnapshot: (tripId: string, name?: string) => TripVersionSnapshot;
   restoreTripSnapshot: (tripId: string, snapshotId: string) => void;
@@ -327,52 +342,76 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const loaded: Trip[] = saved ? JSON.parse(saved) : INITIAL_TRIPS;
       // Auto-migrate legacy owner 'Alex Rivera' to 'TIRTHESH KOTHARI' / 'kotharitirthesh30@gmail.com'
       // and sanitize any legacy placeholder addresses like 'Midway Highway Stop'
-      return loaded.map(trip => ({
-        ...trip,
-        expenses: hydrateIncompleteTripExpenses(trip),
-        routeOptions: ensureThreeRouteOptions(
+      return loaded.map(trip => {
+        const validated = ensureValidRouteOptionsForTrip(
           trip.routeOptions,
           trip.origin,
           trip.destination,
-          trip.itinerary?.length || 3
-        ),
-        itinerary: (trip.itinerary || []).map(day => ({
-          ...day,
-          activities: (day.activities || []).map(act => ({
-            ...act,
-            address: cleanMapsLocation(act.title, act.address, trip.destination),
-            title: act.title.replace(/Midway Highway Stop en route to [^,]+/i, 'Scenic Mountain Corridor Route'),
+          trip.itinerary?.length || 3,
+          'drive',
+          trip.routeValidation
+        );
+        const persistedSelected =
+          (trip.selectedRouteId && validated.routeOptions.some(r => r.id === trip.selectedRouteId)
+            ? trip.selectedRouteId
+            : validated.routeOptions.find(r => r.isSelected)?.id) || validated.routeOptions[0]?.id;
+        return {
+          ...trip,
+          expenses: hydrateIncompleteTripExpenses(trip),
+          routeOptions: validated.routeOptions.map(ro => ({
+            ...ro,
+            isSelected: ro.id === persistedSelected,
           })),
-        })),
-        members: trip.members && trip.members.length > 0
-          ? trip.members.map(m =>
-              m.role === 'owner' ||
-              m.email.toLowerCase().includes('alex') ||
-              m.name.toLowerCase().includes('alex')
-                ? { ...m, name: 'TIRTHESH KOTHARI', email: 'kotharitirthesh30@gmail.com', role: 'owner' as const }
-                : m
-            )
-          : [
-              {
-                id: `mem-${trip.id}-owner`,
-                tripId: trip.id,
-                name: 'TIRTHESH KOTHARI',
-                email: 'kotharitirthesh30@gmail.com',
-                role: 'owner',
-                joinedAt: trip.createdAt || new Date().toISOString(),
-              },
-            ],
-      }));
+          selectedRouteId: persistedSelected,
+          routeValidation: validated.validation,
+          itineraryVersion: trip.itineraryVersion || 1,
+          itinerary: (trip.itinerary || []).map(day => ({
+            ...day,
+            activities: (day.activities || []).map(act => ({
+              ...act,
+              address: cleanMapsLocation(act.title, act.address, trip.destination),
+              title: act.title.replace(/Midway Highway Stop en route to [^,]+/i, 'Scenic Mountain Corridor Route'),
+            })),
+          })),
+          members: trip.members && trip.members.length > 0
+            ? trip.members.map(m =>
+                m.role === 'owner' ||
+                m.email.toLowerCase().includes('alex') ||
+                m.name.toLowerCase().includes('alex')
+                  ? { ...m, name: 'TIRTHESH KOTHARI', email: 'kotharitirthesh30@gmail.com', role: 'owner' as const }
+                  : m
+              )
+            : [
+                {
+                  id: `mem-${trip.id}-owner`,
+                  tripId: trip.id,
+                  name: 'TIRTHESH KOTHARI',
+                  email: 'kotharitirthesh30@gmail.com',
+                  role: 'owner',
+                  joinedAt: trip.createdAt || new Date().toISOString(),
+                },
+              ],
+        };
+      });
     } catch {
-      return INITIAL_TRIPS.map(trip => ({
-        ...trip,
-        routeOptions: ensureThreeRouteOptions(
+      return INITIAL_TRIPS.map(trip => {
+        const validated = ensureValidRouteOptionsForTrip(
           trip.routeOptions,
           trip.origin,
           trip.destination,
-          trip.itinerary?.length || 3
-        ),
-      }));
+          trip.itinerary?.length || 3,
+          'drive',
+          trip.routeValidation
+        );
+        const persistedSelected = validated.routeOptions.find(r => r.isSelected)?.id || validated.routeOptions[0]?.id;
+        return {
+          ...trip,
+          routeOptions: validated.routeOptions,
+          selectedRouteId: persistedSelected,
+          routeValidation: validated.validation,
+          itineraryVersion: trip.itineraryVersion || 1,
+        };
+      });
     }
   });
 
@@ -574,15 +613,28 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const createTrip = (tripData: Omit<Trip, 'id' | 'createdAt' | 'updatedAt'>): Trip => {
     const newId = `trip-${Date.now()}`;
+    const validated = ensureValidRouteOptionsForTrip(
+      tripData.routeOptions,
+      tripData.origin,
+      tripData.destination,
+      tripData.itinerary?.length || 3,
+      'drive',
+      tripData.routeValidation
+    );
+    const chosenId =
+      (tripData.selectedRouteId && validated.routeOptions.some(o => o.id === tripData.selectedRouteId)
+        ? tripData.selectedRouteId
+        : validated.routeOptions.find(o => o.isSelected)?.id) || validated.routeOptions[0]?.id;
+
     const newTrip: Trip = {
       ...tripData,
       expenses: (tripData.expenses || []).map(exp => ({ ...exp, tripId: newId })),
-      routeOptions: ensureThreeRouteOptions(
-        tripData.routeOptions,
-        tripData.origin,
-        tripData.destination,
-        tripData.itinerary?.length || 3
-      ),
+      routeOptions: validated.routeOptions.map(o => ({ ...o, isSelected: o.id === chosenId })),
+      selectedRouteId: chosenId,
+      routeValidation: validated.validation,
+      itineraryVersion: tripData.itineraryVersion || 1,
+      itineraryVersionId: tripData.itineraryVersionId || `v1-${chosenId || 'default'}-${Date.now().toString(36)}`,
+      routeLastUpdatedAt: new Date().toISOString(),
       id: newId,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -775,21 +827,211 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
   };
 
-  const selectRouteOption = (tripId: string, routeOptionId: string) => {
-    setTrips(prev =>
-      prev.map(trip => {
-        if (trip.id !== tripId || !trip.routeOptions) return trip;
-        return {
-          ...trip,
-          routeOptions: trip.routeOptions.map(ro => ({
-            ...ro,
-            isSelected: ro.id === routeOptionId,
-          })),
-          updatedAt: new Date().toISOString(),
-        };
-      })
-    );
-  };
+  const routeGuardRef = useRef(createRouteSelectionGuard());
+  const routeAbortRef = useRef<Map<string, AbortController>>(new Map());
+  const [routeSelectionStateByTrip, setRouteSelectionStateByTrip] = useState<
+    Record<string, RouteSelectionFeedback>
+  >({});
+
+  const clearRouteSelectionFeedback = useCallback((tripId: string) => {
+    setRouteSelectionStateByTrip(prev => {
+      if (!prev[tripId]) return prev;
+      const next = { ...prev };
+      delete next[tripId];
+      return next;
+    });
+  }, []);
+
+  const tripsRef = useRef(trips);
+  tripsRef.current = trips;
+
+  const selectRouteOption = useCallback(async (tripId: string, routeOptionId: string) => {
+    const targetTrip = tripsRef.current.find(t => t.id === tripId);
+    if (!targetTrip) return;
+
+    const currentFeedback = routeSelectionStateByTrip[tripId];
+    // Prevent duplicate request if the exact same route is already being recalculated
+    if (
+      currentFeedback?.status === 'recalculating' &&
+      currentFeedback.pendingRouteId === routeOptionId
+    ) {
+      return;
+    }
+
+    const chosenOption = targetTrip.routeOptions?.find(o => o.id === routeOptionId);
+    if (!chosenOption) {
+      setRouteSelectionStateByTrip(prev => ({
+        ...prev,
+        [tripId]: {
+          status: 'error',
+          error: 'The selected route option is no longer available for this trip.',
+        },
+      }));
+      return;
+    }
+
+    // Cancel any in-flight request for this trip (race-condition protection)
+    const prevController = routeAbortRef.current.get(tripId);
+    if (prevController) {
+      prevController.abort();
+    }
+    const controller = new AbortController();
+    routeAbortRef.current.set(tripId, controller);
+
+    const requestId = routeGuardRef.current.startRequest(tripId, routeOptionId);
+
+    setRouteSelectionStateByTrip(prev => ({
+      ...prev,
+      [tripId]: {
+        status: 'recalculating',
+        pendingRouteId: routeOptionId,
+        message: `Recalculating itinerary for ${chosenOption.title}...`,
+      },
+    }));
+
+    try {
+      const response = await fetch('/api/routes/regenerate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          trip: targetTrip,
+          selectedRouteId: routeOptionId,
+          requestId,
+          expectedVersion: targetTrip.itineraryVersion || 1,
+        }),
+      });
+
+      const payload = (await response.json()) as RouteRegenerationResult & {
+        error?: string;
+        requestId?: number;
+      };
+
+      // Discard stale response if user switched to another route meanwhile
+      if (!routeGuardRef.current.isLatest(tripId, requestId)) {
+        return;
+      }
+
+      if (!response.ok || payload.error || !payload.itinerary) {
+        setRouteSelectionStateByTrip(prev => ({
+          ...prev,
+          [tripId]: {
+            status: 'error',
+            error:
+              payload.error ||
+              'Failed to recalculate itinerary for this route. Your previous valid itinerary has been preserved.',
+          },
+        }));
+        return;
+      }
+
+      setTrips(prev => {
+        const updated = prev.map(trip => {
+          if (trip.id !== tripId) return trip;
+          return {
+            ...trip,
+            selectedRouteId: payload.selectedRouteId,
+            routeOptions: payload.routeOptions,
+            routeValidation: payload.routeValidation,
+            itinerary: payload.itinerary,
+            expenses: payload.expenses,
+            coverageReport: payload.coverageReport ?? trip.coverageReport,
+            itineraryVersion: payload.itineraryVersion,
+            itineraryVersionId: payload.itineraryVersionId,
+            routeLastUpdatedAt: payload.routeLastUpdatedAt,
+            updatedAt: payload.routeLastUpdatedAt,
+          };
+        });
+        try {
+          localStorage.setItem('tripup_ai_trips', JSON.stringify(updated));
+        } catch {
+          // ignore quota error
+        }
+        return updated;
+      });
+
+      setRouteSelectionStateByTrip(prev => ({
+        ...prev,
+        [tripId]: {
+          status: 'updated',
+          message: payload.statusMessage,
+          updatedAt: payload.routeLastUpdatedAt,
+        },
+      }));
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        // Newer route selection superseded this request — do NOT emit error
+        return;
+      }
+      if (!routeGuardRef.current.isLatest(tripId, requestId)) {
+        return;
+      }
+      setRouteSelectionStateByTrip(prev => ({
+        ...prev,
+        [tripId]: {
+          status: 'error',
+          error:
+            err?.message ||
+            'Network error while updating route itinerary. Your previous valid itinerary has been preserved.',
+        },
+      }));
+    } finally {
+      if (routeAbortRef.current.get(tripId) === controller) {
+        routeAbortRef.current.delete(tripId);
+      }
+    }
+  }, [routeSelectionStateByTrip]);
+
+  const validateTripRoutes = useCallback(async (tripId: string, requestedMode: string = 'drive') => {
+    const targetTrip = tripsRef.current.find(t => t.id === tripId);
+    if (!targetTrip) return;
+
+    try {
+      const response = await fetch('/api/routes/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          origin: targetTrip.origin,
+          destination: targetTrip.destination,
+          requestedMode,
+          durationDays: targetTrip.itinerary?.length || 3,
+          existingRouteOptions: targetTrip.routeOptions,
+        }),
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (!data?.validation || !Array.isArray(data?.routeOptions)) return;
+
+      setTrips(prev => {
+        const updated = prev.map(trip => {
+          if (trip.id !== tripId) return trip;
+          const prevSelectedId = trip.selectedRouteId;
+          const hasPrev = prevSelectedId && data.routeOptions.some((o: any) => o.id === prevSelectedId);
+          const nextSelectedId = hasPrev
+            ? prevSelectedId
+            : data.routeOptions.find((o: any) => o.isSelected)?.id || data.routeOptions[0]?.id;
+          return {
+            ...trip,
+            routeValidation: data.validation,
+            routeOptions: data.routeOptions.map((o: any) => ({
+              ...o,
+              isSelected: o.id === nextSelectedId,
+            })),
+            selectedRouteId: nextSelectedId,
+            updatedAt: new Date().toISOString(),
+          };
+        });
+        try {
+          localStorage.setItem('tripup_ai_trips', JSON.stringify(updated));
+        } catch {
+          // ignore
+        }
+        return updated;
+      });
+    } catch {
+      // Keep existing local validated routes on transient failure
+    }
+  }, []);
 
   const selectActivityOption = (tripId: string, dayId: string, activityId: string, optionId: string) => {
     setTrips(prev =>
@@ -926,6 +1168,9 @@ export const TravelProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         deleteActivity,
         reorderActivities,
         selectRouteOption,
+        validateTripRoutes,
+        routeSelectionStateByTrip,
+        clearRouteSelectionFeedback,
         selectActivityOption,
         createTripSnapshot,
         restoreTripSnapshot,

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useTravel } from '../../context/TravelContext';
-import { TravelCategory, Trip, DietaryPreference } from '../../types/travel';
-import { SUPPORTED_CURRENCIES, buildInitialTripExpenses } from '../../lib/trip-logic';
+import { TravelCategory, Trip, DietaryPreference, RequestedDestinationItem } from '../../types/travel';
+import { SUPPORTED_CURRENCIES, buildInitialTripExpenses, calculateTripDurationDays } from '../../lib/trip-logic';
+import { optimizeDayWiseSchedule, extractRequestedDestinationsFromText } from '../../lib/destination-coverage';
+import { DestinationCollectorPanel } from '../coverage/DestinationCollectorPanel';
 import {
   MapPin,
   Calendar,
@@ -142,6 +144,7 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
   const [travelStyle, setTravelStyle] = useState<'relaxed' | 'balanced' | 'packed'>('balanced');
   const [dietaryPreference, setDietaryPreference] = useState<DietaryPreference>('pure_veg');
   const [customPrompt, setCustomPrompt] = useState<string>('');
+  const [requestedDestinations, setRequestedDestinations] = useState<RequestedDestinationItem[]>([]);
 
   const [selectedInterests, setSelectedInterests] = useState<TravelCategory[]>([
     'culture',
@@ -235,34 +238,37 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
 
     try {
       let genData;
-      try {
-        const response = await fetch('/api/ai/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: abortController.signal,
-          body: JSON.stringify({
-            origin,
-            destination,
-            startDate,
-            endDate,
-            travelers,
-            budgetAmount,
-            currency,
-            travelStyle,
-            interests: selectedInterests,
-            transportPreferences: transportPrefs,
-            accommodationPreferences: accommodationPref,
-            dietaryPreference,
-            customPrompt,
-          }),
-        });
+      const hasUserChecklist = requestedDestinations.length > 0;
+      if (!hasUserChecklist) {
+        try {
+          const response = await fetch('/api/ai/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: abortController.signal,
+            body: JSON.stringify({
+              origin,
+              destination,
+              startDate,
+              endDate,
+              travelers,
+              budgetAmount,
+              currency,
+              travelStyle,
+              interests: selectedInterests,
+              transportPreferences: transportPrefs,
+              accommodationPreferences: accommodationPref,
+              dietaryPreference,
+              customPrompt,
+            }),
+          });
 
-        if (response.ok) {
-          genData = await response.json();
+          if (response.ok) {
+            genData = await response.json();
+          }
+        } catch (fetchErr) {
+          // Abort or network error - immediately fallback to smart generator
+          console.info('Switching to instant smart engine generator:', fetchErr);
         }
-      } catch (fetchErr) {
-        // Abort or network error - immediately fallback to smart generator
-        console.info('Switching to instant smart engine generator:', fetchErr);
       }
 
       clearTimeout(timeoutId);
@@ -271,7 +277,7 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
       clearTimeout(t3);
 
       if (!genData || !genData.days || genData.days.length === 0) {
-        // Instant procedural smart generator fallback
+        // Instant procedural smart generator fallback (also provides routeOptions & trip framing for checklist-driven trips)
         const { generateSmartItinerary } = await import('../../lib/ai/itinerary-generator');
         genData = generateSmartItinerary({
           origin,
@@ -300,16 +306,72 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
         matchedDest?.imageUrl ||
         'https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=1200&auto=format&fit=crop';
 
+      // Build effective requested destinations list (combine explicit list + any places mentioned in custom prompt)
+      let effectiveRequested: RequestedDestinationItem[] = [...requestedDestinations];
+      if (effectiveRequested.length === 0 && customPrompt.trim().length > 12) {
+        const autoExtracted = extractRequestedDestinationsFromText(customPrompt, destination);
+        if (autoExtracted.length >= 2) {
+          effectiveRequested = autoExtracted;
+        }
+      }
+
+      let finalDays = genData.days || [];
+      let coverageReport = undefined;
+
+      if (effectiveRequested.length > 0) {
+        // Verify any unverified items against server Geocoding API before scheduling
+        let verifiedRequested = effectiveRequested;
+        try {
+          const vRes = await fetch('/api/coverage/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ destination, items: effectiveRequested }),
+          });
+          if (vRes.ok) {
+            const vData = await vRes.json();
+            if (Array.isArray(vData.items) && vData.items.length === effectiveRequested.length) {
+              verifiedRequested = vData.items;
+            }
+          }
+        } catch {
+          // Proceed with catalog-verified items without fabricating coordinates
+        }
+
+        const dayCount = Math.max(1, Math.min(calculateTripDurationDays(startDate, endDate), 14));
+        const optimized = optimizeDayWiseSchedule({
+          requestedDestinations: verifiedRequested,
+          startDate,
+          dayCount,
+          currency,
+          budgetAmount,
+          travelStyle,
+          transportPreferences: transportPrefs,
+          defaultDestination: destination,
+          existingDays: genData.days || [],
+        });
+
+        // If user provided verified places, prioritize coverage-optimized schedule directly
+        if (optimized.days.some(d => d.activities.length > 0)) {
+          finalDays = optimized.days;
+        }
+        effectiveRequested = optimized.updatedDestinations;
+        coverageReport = optimized.coverageReport;
+      }
+
       // Build balanced initial budget expenses across all categories (accommodation, food, transport, attractions, shopping, other)
       const expenses = buildInitialTripExpenses({
         budgetAmount,
         currency,
         startDate,
-        itinerary: genData.days || [],
+        itinerary: finalDays,
         accommodationPreference: accommodationPref,
         transportPreferences: transportPrefs,
         dietaryPreference,
       });
+
+      const initialSelectedRoute =
+        (genData.routeOptions || []).find((r: any) => r.isSelected)?.id ||
+        (genData.routeOptions || [])[0]?.id;
 
       const newTrip = createTrip({
         userId: 'usr-101',
@@ -331,7 +393,12 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
         status: 'upcoming',
         coverImageUrl,
         routeOptions: genData.routeOptions || [],
-        itinerary: genData.days || [],
+        selectedRouteId: initialSelectedRoute,
+        routeValidation: genData.routeValidation,
+        itineraryVersion: 1,
+        requestedDestinations: effectiveRequested.length > 0 ? effectiveRequested : undefined,
+        coverageReport,
+        itinerary: finalDays,
         expenses,
         members: [],
       });
@@ -1004,6 +1071,13 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
               </div>
             </div>
           </div>
+
+          {/* REQUESTED PLACES & MAXIMUM DESTINATION COVERAGE COLLECTOR */}
+          <DestinationCollectorPanel
+            destination={destination}
+            items={requestedDestinations}
+            onChange={setRequestedDestinations}
+          />
         </div>
       )}
 
@@ -1057,6 +1131,16 @@ export const NewTripWizard: React.FC<NewTripWizardProps> = ({
                 <p className="text-[#ffd166] italic bg-[#131f18] p-2.5 rounded-lg border border-[#273d30] break-words">
                   "{customPrompt}"
                 </p>
+              </div>
+            )}
+
+            {requestedDestinations.length > 0 && (
+              <div className="flex flex-col sm:flex-row sm:justify-between items-start sm:items-center py-1.5 border-t border-[#24372e] gap-1">
+                <span className="text-[#8ca395]">Requested Places Checklist:</span>
+                <span className="font-semibold text-[#52b788]">
+                  {requestedDestinations.length} tracked ({requestedDestinations.filter(i => i.priority === 'must_visit').length} must-visit ·{' '}
+                  {requestedDestinations.filter(i => i.verificationStatus === 'verified').length} verified)
+                </span>
               </div>
             )}
           </div>

@@ -1,5 +1,6 @@
-import { Trip, ItineraryDay, Activity, TravelCategory, RouteOption, ActivityOption } from '../../types/travel';
+import { Trip, ItineraryDay, Activity, TravelCategory, RouteOption, ActivityOption, RouteValidationSummary } from '../../types/travel';
 import { calculateTripDurationDays } from '../trip-logic';
+import { ensureValidRouteOptionsForTrip } from '../route-selection-engine';
 
 export interface GenerationInput {
   origin: string;
@@ -22,6 +23,7 @@ export interface GenerationResult {
   summary: string;
   days: ItineraryDay[];
   routeOptions?: RouteOption[];
+  routeValidation?: RouteValidationSummary;
   source: 'gemini-ai' | 'smart-engine';
   modelUsed?: string;
 }
@@ -1299,7 +1301,7 @@ function generateUniversalDestinationItinerary(
     destLower.includes('cairo') ||
     destLower.includes('petra');
 
-  const routeOptions: RouteOption[] = [
+  const rawRouteOptions: RouteOption[] = [
     {
       id: 'route-opt-scenic-halt',
       title: `Option 1: Scenic Waypoint Halt Route (${origName} to ${destName})`,
@@ -1310,6 +1312,8 @@ function generateUniversalDestinationItinerary(
       description: `Includes a dedicated 1-day stopover between ${origName} and ${destName} exploring local country markets, scenic viewpoints, and heritage landmarks before arriving.`,
       highlights: ['Scenic Highway Overlooks', 'Midway Cultural Town Halt', 'Artisan Craft Shops', 'Panoramic Destination Arrival'],
       badge: 'Midway Halt Route (Recommended)',
+      routeType: 'scenic',
+      transportMode: 'drive',
       isSelected: true,
     },
     {
@@ -1322,6 +1326,8 @@ function generateUniversalDestinationItinerary(
       description: `Fastest direct private car drive minimizing road detours to give you maximum time exploring highlights at ${destName}.`,
       highlights: ['Direct Highway Corridor', 'Quick Rest Plaza Stops', 'Early Hotel Check-In', 'Extended Sightseeing Time'],
       badge: 'Fastest Direct Route',
+      routeType: 'express',
+      transportMode: 'drive',
       isSelected: false,
     },
     {
@@ -1334,9 +1340,12 @@ function generateUniversalDestinationItinerary(
       description: `Follows a historic trade route with an excursion to an ancient fortress or renowned shrine along the corridor.`,
       highlights: ['Ancient Stone Fortifications', 'Sacred Temple / Shrine Darshan', 'Traditional Regional Bazaars'],
       badge: 'Heritage & Pilgrimage Choice',
+      routeType: 'heritage',
+      transportMode: 'drive',
       isSelected: false,
     },
   ];
+  const { routeOptions } = ensureValidRouteOptionsForTrip(rawRouteOptions, origName, destName, durationDays, 'drive');
 
   const days: ItineraryDay[] = [];
 

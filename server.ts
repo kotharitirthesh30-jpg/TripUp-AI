@@ -13,6 +13,8 @@ import { generateSmartItinerary } from './src/lib/ai/itinerary-generator';
 import { generateSmartCopilotFallback } from './src/lib/trip-logic';
 import { SharedItineraryRecord, SharedItineraryRecordSchema } from './src/types/travel';
 import { createMapsRouter } from './src/server/maps-routes';
+import { createCoverageRouter } from './src/server/coverage-routes';
+import { createRoutePlanRouter } from './src/server/route-plan-routes';
 
 dotenv.config();
 
@@ -37,6 +39,12 @@ async function startServer() {
 
   // Google Maps Geocoding & Routes API v2 Proxy
   app.use('/api/maps', createMapsRouter());
+
+  // Destination Coverage Extraction & Verification Routes
+  app.use('/api/coverage', createCoverageRouter());
+
+  // Route Feasibility Validation & Route-Aware Itinerary Regeneration API
+  app.use('/api/routes', createRoutePlanRouter());
 
   // Google Maps Grounding Endpoint
   app.post('/api/ai/maps-grounding', async (req: Request, res: Response) => {
